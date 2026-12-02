@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.2.1
+/* F1 Fantasy League - app v0.3.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.2.1';
+const VERSION = '0.3.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -94,7 +94,7 @@ async function boot() {
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
   S.tab = ['home', 'picks', 'race', 'money', 'admin', 'profile'].includes(h[0]) ? h[0] : 'home';
-  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets'].includes(h[1])) S.adminTab = h[1];
+  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'results'].includes(h[1])) S.adminTab = h[1];
 }
 function tick() { document.querySelectorAll('[data-deadline]').forEach(el => el.textContent = countdown(el.dataset.deadline)); }
 
@@ -134,7 +134,8 @@ async function render() {
     else if (S.tab === 'admin') body = anyAdmin() ? await adminView() : soon('Admin');
     else if (S.tab === 'profile') body = profileView();
     else if (S.tab === 'picks') body = await picksView();
-    else body = soon({ race: 'Race breakdown', money: 'Money' }[S.tab]);
+    else if (S.tab === 'race') body = await raceView();
+    else body = soon('Money');
     const tabs = [['home', 'Standings'], ['picks', 'Picks'], ['race', 'Race'], ['money', 'Money']];
     if (anyAdmin()) tabs.push(['admin', 'Admin']);
     app.innerHTML = `
@@ -246,8 +247,8 @@ function profileView() {
 /* ---------- admin ---------- */
 async function adminView() {
   const t = S.adminTab;
-  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Sheets']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
-  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : await scheduleAdmin();
+  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Sheets'], ['results', 'Results']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'results' ? await resultsAdmin() : await scheduleAdmin();
   return seg + body;
 }
 
@@ -507,6 +508,91 @@ async function sheetsAdmin() {
           <div class="field" style="flex:1"><label for="sw-i">In (code)</label><input class="inp" id="sw-i" name="inn" maxlength="3" required></div><button class="btn" type="submit">Swap</button></form></div>` : ''}`;
 }
 
+/* ---------- race breakdown (everyone) ---------- */
+const STATUS_LABEL = { classified: 'FINISHED', nc: 'NOT CLASSIFIED', dnf: 'DNF', dns: 'DNS', dq: 'DQ' };
+async function raceView() {
+  const s = S.season; if (!s) return soon('Race breakdown');
+  await loadRaces();
+  const done = S.races.filter(r => ['final', 'results_pending'].includes(r.status));
+  if (!done.length) return `<div class="card plain"><div class="h2">Race breakdown</div><div class="muted">No race has results yet. The breakdown appears here after each race.</div></div>`;
+  if (!done.find(r => r.id === S.raceSel)) S.raceSel = done.at(-1).id;
+  const race = done.find(r => r.id === S.raceSel);
+  const [sc, sr, dr, rp, ps, pk] = await Promise.all([
+    S.sb.from('v_session_scores').select('driver_id,finish_position,status,effective_position,base_points,row_rank,multiplier,driver_points').eq('race_id', race.id).eq('session_type', 'race'),
+    S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id').eq('race_id', race.id),
+    S.sb.from('drivers').select('id,code,name,team'),
+    S.sb.from('v_owner_race_points').select('owner_id,display_name,points,all_owner_points,race_pot,payout').eq('race_id', race.id),
+    S.sb.from('v_owner_session_points').select('owner_id,n_scoring,bonus_points').eq('race_id', race.id).eq('session_type', 'race'),
+    S.sb.from('picks').select('owner_id,row_rank').eq('race_id', race.id)
+  ]);
+  for (const r of [sc, sr, dr, rp, ps, pk]) if (r.error) throw r.error;
+  const drv = Object.fromEntries(dr.data.map(d => [d.id, d]));
+  const byRow = {}; sr.data.forEach(r => byRow[r.row_rank] = r);
+  const scoreByDriver = Object.fromEntries(sc.data.map(x => [x.driver_id, x]));
+  const rowInfo = rank => { const r = byRow[rank]; if (!r) return null; const sd = scoreByDriver[r.driver_id]; const d = drv[r.driver_id];
+    return { rank, name: d?.name || '?', team: d?.team, mult: Number(r.multiplier), pos: sd?.finish_position, status: sd?.status, base: Number(sd?.base_points || 0), pts: Number(sd?.driver_points || 0) }; };
+  const bonus = Object.fromEntries(ps.data.map(x => [x.owner_id, Number(x.bonus_points)]));
+  const picksBy = {}; pk.data.forEach(p => (picksBy[p.owner_id] ||= []).push(p.row_rank));
+  const top = sc.data.filter(x => x.status === 'classified').sort((a, b) => a.finish_position - b.finish_position).slice(0, 6);
+  const best = sc.data.filter(x => x.row_rank).sort((a, b) => Number(b.driver_points) - Number(a.driver_points))[0];
+  const owners = [...rp.data].sort((a, b) => Number(b.points) - Number(a.points) || a.display_name.localeCompare(b.display_name));
+  const pot = Number(owners[0]?.race_pot || 0), totalPts = Number(owners[0]?.all_owner_points || 0);
+  const mine = owners.find(o => o.owner_id === S.me.user_id);
+  const detail = o => { const rows = (picksBy[o.owner_id] || []).sort((a, b) => a - b).map(rowInfo).filter(Boolean);
+    return `<div style="padding:4px 4px 8px;display:flex;flex-direction:column;gap:6px">${rows.map(r => `<div style="display:flex;align-items:center;gap:9px">${tbar(r.team)}
+      <div style="flex:1"><div class="nm" style="font-size:13px">${esc(r.name)}</div><div class="small muted">${r.status && r.status !== 'classified' ? STATUS_LABEL[r.status] : r.pos ? 'P' + r.pos : 'no result'} · ${r.base} × ${r.mult.toFixed(1)}</div></div>
+      <span class="mono" style="font-weight:700">${r.pts.toFixed(1)}</span></div>`).join('')}
+      ${bonus[o.owner_id] ? `<div class="small" style="color:var(--green)">+${bonus[o.owner_id]} bonus for scoring with all picks</div>` : ''}</div>`; };
+  const list = owners.map((o, i) => { const you = o.owner_id === S.me.user_id;
+    return `<details class="tr${you ? ' you' : ''}" style="display:block;padding:0;${you ? '' : `background:${i % 2 ? 'var(--row2)' : 'var(--row)'}`}"><summary style="display:grid;grid-template-columns:34px 1fr 64px 70px;align-items:center;min-height:38px;padding:0 10px;cursor:pointer;list-style:none">
+      <span class="pos${i === 0 && Number(o.points) > 0 ? ' top' : ''}">${i + 1}</span><span class="nm">${esc(o.display_name)}${you ? '<span class="tag">YOU</span>' : ''}</span>
+      <span class="num muted" style="font-size:12px">${Number(o.points).toFixed(1)} pts</span><span class="num" style="font-weight:700">${money(o.payout)}</span></summary>${detail(o)}</details>`; }).join('');
+  const sel = `<select class="inp" data-change="raceselect" aria-label="Race" style="min-height:40px">${done.map(r => `<option value="${r.id}" ${r.id === race.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))}</option>`).join('')}</select>`;
+  return `<div class="card"><div class="split" style="align-items:center"><div class="eyebrow">Round ${race.round} · ${race.status === 'final' ? 'Final' : 'Provisional'}</div><div style="width:150px">${sel}</div></div>
+      <div class="split"><div class="big" style="font-size:36px">${esc(shortName(race.name))}</div><div style="text-align:right"><div class="eyebrow">Pot · ${totalPts.toFixed(1)} pts</div><div class="mono" style="font-weight:700;font-size:24px">${money(pot)}</div></div></div></div>
+    ${race.status === 'results_pending' ? '<div class="msg">These results are provisional until the admin finalizes the race. Payouts can still change.</div>' : ''}
+    ${mine ? `<div class="card" style="border-top-color:var(--amber)"><div class="split" style="align-items:center"><div><div class="eyebrow">Your race</div><div class="small muted">${Number(mine.points).toFixed(1)} points</div></div><div class="mono" style="font-size:26px;font-weight:700">${money(mine.payout)}</div></div></div>` : ''}
+    <div class="card plain" style="padding:10px 12px;gap:6px"><div class="eyebrow">Top finishers</div><div style="display:flex;gap:12px;flex-wrap:wrap" class="mono small">${top.map(t => `<span style="display:inline-flex;align-items:center;gap:5px"><b>${t.finish_position}</b><i style="display:block;width:3px;height:12px;border-radius:2px;background:${teamColor(drv[t.driver_id]?.team)}"></i>${esc(drv[t.driver_id]?.code || '?')}</span>`).join('')}</div>
+      ${best && Number(best.driver_points) > 0 ? `<div class="small" style="color:var(--purple)">Best pick this race: ${esc(drv[best.driver_id]?.name)} · ${Number(best.driver_points).toFixed(1)} pts (row ${best.row_rank})</div>` : ''}</div>
+    <div class="sect"><span class="h2">Owners this race</span><span class="small muted">tap a row for details</span></div>
+    <div class="list">${list || '<div class="muted" style="padding:8px 4px">No picks were made for this race.</div>'}</div>`;
+}
+
+/* ---------- admin: results ---------- */
+async function resultsAdmin() {
+  if (!can('results')) return '<div class="card plain muted">You do not have the Results privilege.</div>';
+  const s = S.season; if (!s) return '<div class="card plain muted">Create a season first.</div>';
+  await loadRaces();
+  const list = S.races.filter(r => r.status !== 'cancelled');
+  if (!list.length) return '<div class="card plain muted">No races yet.</div>';
+  if (!list.find(r => r.id === S.resRace)) {
+    const now = Date.now();
+    S.resRace = (list.find(r => r.status !== 'final' && r.race_start && new Date(r.race_start) <= now) || list.find(r => r.status !== 'final') || list.at(-1)).id;
+  }
+  const race = list.find(r => r.id === S.resRace);
+  const [res, ent] = await Promise.all([
+    S.sb.from('results').select('driver_id,finish_position,status,raw_position_text,raw_status,needs_review,drivers(code,name,team)').eq('race_id', race.id).eq('session_type', 'race').order('finish_position'),
+    S.sb.from('race_entries').select('driver_id', { count: 'exact', head: true }).eq('race_id', race.id)
+  ]);
+  if (res.error) throw res.error;
+  const flagged = res.data.filter(r => r.needs_review).length;
+  const rows = res.data.map((r, i) => `<div class="tr" style="grid-template-columns:30px 1fr auto auto;gap:8px;min-height:42px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
+      <span class="mono small muted">${r.finish_position >= 999 ? '–' : r.finish_position}</span>
+      <span style="display:flex;align-items:center;gap:9px">${tbar(r.drivers?.team)}<span><span class="nm">${esc(r.drivers?.name)}</span><div class="small muted">${esc(r.raw_status || '')}</div></span></span>
+      <span class="pill ${r.status === 'classified' ? 'grey' : r.status === 'dq' ? 'red' : ''}" style="font-size:10px">${STATUS_LABEL[r.status]}${r.needs_review ? ' ⚑' : ''}</span>
+      <button class="btn small ghost" style="min-height:36px;padding:0 10px" data-act="editResult" data-code="${esc(r.drivers?.code)}" data-status="${r.status}" data-pos="${r.finish_position}" data-name="${esc(r.drivers?.name)}">Edit</button></div>`).join('');
+  return `<div class="card plain"><div class="field"><label for="rs-r">Race</label><select class="inp" id="rs-r" data-change="resrace">${list.map(r => `<option value="${r.id}" ${r.id === race.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))} (${esc(r.status.replace('_', ' '))})</option>`).join('')}</select></div>
+      <div class="rowbtns"><span class="pill ${race.status === 'final' ? 'green' : 'grey'}">${esc(race.status.replace('_', ' ').toUpperCase())}</span>
+        <span class="small muted">${res.data.length} results loaded${ent.count ? ' · ' + ent.count + ' on the grid' : ''}${s.review_results ? ' · review is ON' : ' · review is OFF (finalizes itself)'}</span></div></div>
+    <div class="card plain"><div class="h2">Get the results</div><div class="muted small">Loads the official classification from the F1 data service. Loading again replaces earlier rows, but your manual edits are overwritten, so edit after loading.</div>
+      <form data-form="importresults"><button class="btn" type="submit">Load results for round ${race.round}</button></form></div>
+    ${res.data.length ? `<div class="sect"><span class="h2">Classification</span>${flagged ? `<span class="pill red">${flagged} TO CHECK</span>` : ''}</div>
+      ${flagged ? '<div class="msg">⚑ marks a driver who has a finishing position but isn\'t a clean finish. Check it, tap Edit if it needs changing, then finalize.</div>' : ''}
+      <div class="list">${rows}</div>
+      <div class="rowbtns">${race.status === 'final' ? '<button class="btn ghost" style="flex:1" data-act="reopenRace" data-id="' + race.id + '">Reopen (late penalty)</button>' : '<button class="btn" style="flex:1" data-act="finalizeRace" data-id="' + race.id + '" data-flagged="' + flagged + '">Finalize and pay out</button>'}</div>
+      <div class="card plain"><div class="h2">After finalizing</div><div class="muted small">Load the FIA standings for this round (Grid tab) so the next sheet is ordered correctly.</div></div>` : ''}`;
+}
+
 /* ---------- actions (buttons) ---------- */
 const act = {
   reload: () => location.reload(),
@@ -560,6 +646,23 @@ const act = {
   async publishSheet(el) {
     if (!confirm('Publish this sheet? Owners will be able to see it and make picks.')) return;
     await run(() => S.sb.rpc('publish_sheet', { p_race_id: +el.dataset.id }), 'Sheet published. Owners can pick now.'); S.pcStale = true; render();
+  },
+  editResult(el) {
+    dialog(`<form data-form="editresult" data-code="${esc(el.dataset.code)}" style="display:flex;flex-direction:column;gap:10px">
+      <div class="h2">${esc(el.dataset.name)}</div>
+      <div class="field"><label for="er-s">Result</label><select class="inp" id="er-s" name="status">${['classified', 'nc', 'dnf', 'dns', 'dq'].map(k => `<option value="${k}" ${k === el.dataset.status ? 'selected' : ''}>${STATUS_LABEL[k]}</option>`).join('')}</select></div>
+      <div class="field"><label for="er-p">Finishing position (as classified)</label><input class="inp" id="er-p" name="pos" type="number" min="1" max="999" value="${el.dataset.pos}"></div>
+      <div class="muted small">A DQ moves everyone behind up. A DNF or DNS never scores and doesn't move anyone up.</div>
+      <div class="rowbtns"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
+  },
+  async finalizeRace(el) {
+    const flagged = +el.dataset.flagged;
+    if (!confirm(flagged ? `${flagged} result(s) are flagged. Finalize anyway? Payouts will be calculated.` : 'Finalize this race? Payouts will be calculated and counted in the standings.')) return;
+    await run(() => S.sb.rpc('finalize_race', { p_race_id: +el.dataset.id, p_acknowledge_reviews: flagged > 0 }), 'Race finalized.'); render();
+  },
+  async reopenRace(el) {
+    if (!confirm('Reopen this race so results can be corrected? Standings will treat it as provisional until you finalize again.')) return;
+    await run(() => S.sb.rpc('reopen_race', { p_race_id: +el.dataset.id }), 'Race reopened.'); render();
   },
   closeDlg: closeDialog,
   async genPots() {
@@ -638,6 +741,21 @@ const forms = {
   async swapdriver(f) {
     const d = new FormData(f);
     await run(() => S.sb.rpc('replace_driver', { p_race_id: S.sheetRace, p_out_code: d.get('out').trim().toUpperCase(), p_in_code: d.get('inn').trim().toUpperCase() }), 'Driver swapped.'); S.pcStale = true; render();
+  },
+  async importresults(f) {
+    const race = S.races.find(r => r.id === S.resRace);
+    let list; try { list = (await jolpica(`${S.season.year}/${race.round}/results.json?limit=100`)).RaceTable.Races[0]?.Results || []; } catch (e) { flash(e.message, 'err'); return render(); }
+    if (!list.length) { flash(`No results are published for round ${race.round} yet.`, 'err'); return render(); }
+    const known = new Set((await S.sb.from('drivers').select('code')).data.map(d => d.code));
+    const missing = list.filter(x => !known.has(x.Driver.code)).map(x => x.Driver.code);
+    if (missing.length) { flash(`These drivers aren't in your driver list: ${missing.join(', ')}. Add them under Grid, then load again.`, 'err'); return render(); }
+    const rows = list.map(x => ({ code: x.Driver.code, position: +x.position, position_text: x.positionText, status: x.status }));
+    await run(() => S.sb.rpc('import_race_results', { p_race_id: race.id, p_rows: rows, p_session: 'race' }), `Loaded ${rows.length} results.`); render();
+  },
+  async editresult(f) {
+    const d = new FormData(f);
+    await run(() => S.sb.rpc('set_result', { p_race_id: S.resRace, p_code: f.dataset.code, p_status: d.get('status'), p_position: +d.get('pos') || null, p_session: 'race' }), 'Result updated.');
+    closeDialog(); render();
   },
   async newpw(f) {
     const { error } = await S.sb.auth.updateUser({ password: new FormData(f).get('password') });
@@ -722,6 +840,8 @@ document.addEventListener('submit', async e => {
 document.addEventListener('change', e => {
   const el = e.target.closest('[data-change]'); if (!el) return;
   if (el.dataset.change === 'gridtoggle') { gridToggle(el); return; }
+  if (el.dataset.change === 'raceselect') { S.raceSel = +el.value; render(); return; }
+  if (el.dataset.change === 'resrace') { S.resRace = +el.value; render(); return; }
   if (el.dataset.change === 'sheetrace') { S.sheetRace = +el.value; render(); return; }
   if (el.dataset.change === 'season') { S.pc = null; localStorage.setItem('seasonId', el.value); S.season = S.seasons.find(s => s.id === +el.value); loadRaces().then(render); }
 });

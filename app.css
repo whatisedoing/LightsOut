@@ -75,3 +75,5 @@ textarea.inp{padding:10px 12px;min-height:90px}
 .spin{padding:40px;text-align:center;color:var(--mute)}
 dialog{border:0;border-radius:18px;background:var(--card);color:var(--text);padding:16px;width:min(92vw,460px)}
 dialog::backdrop{background:rgba(0,0,0,.6)}
+.seg a{font-size:12px;padding:10px 2px}
+details>summary::-webkit-details-marker{display:none}
