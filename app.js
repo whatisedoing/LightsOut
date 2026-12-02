@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.1.0
+/* F1 Fantasy League - app v0.2.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -94,7 +94,7 @@ async function boot() {
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
   S.tab = ['home', 'picks', 'race', 'money', 'admin', 'profile'].includes(h[0]) ? h[0] : 'home';
-  if (h[0] === 'admin' && ['owners', 'season', 'schedule'].includes(h[1])) S.adminTab = h[1];
+  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets'].includes(h[1])) S.adminTab = h[1];
 }
 function tick() { document.querySelectorAll('[data-deadline]').forEach(el => el.textContent = countdown(el.dataset.deadline)); }
 
@@ -133,7 +133,8 @@ async function render() {
     if (S.tab === 'home') body = await homeView();
     else if (S.tab === 'admin') body = anyAdmin() ? await adminView() : soon('Admin');
     else if (S.tab === 'profile') body = profileView();
-    else body = soon({ picks: 'Your picks', race: 'Race breakdown', money: 'Money' }[S.tab]);
+    else if (S.tab === 'picks') body = await picksView();
+    else body = soon({ race: 'Race breakdown', money: 'Money' }[S.tab]);
     const tabs = [['home', 'Standings'], ['picks', 'Picks'], ['race', 'Race'], ['money', 'Money']];
     if (anyAdmin()) tabs.push(['admin', 'Admin']);
     app.innerHTML = `
@@ -245,8 +246,8 @@ function profileView() {
 /* ---------- admin ---------- */
 async function adminView() {
   const t = S.adminTab;
-  const seg = `<div class="seg">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Schedule']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
-  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : await scheduleAdmin();
+  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Sheets']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : await scheduleAdmin();
   return seg + body;
 }
 
@@ -332,7 +333,7 @@ async function scheduleAdmin() {
       <div style="text-align:right"><span class="pill ${r.status === 'final' ? 'green' : r.status === 'cancelled' ? 'red' : 'grey'}">${esc(r.status.replace('_', ' ').toUpperCase())}</span>
       <div class="mono small muted" style="margin-top:4px">${Number(r.pot_pct).toFixed(2)}%</div></div></div>
       <div class="rowbtns"><button class="btn small ghost" data-act="editRace" data-id="${r.id}">Edit</button>
-      ${r.status === 'scheduled' ? `<button class="btn small danger" data-act="delRace" data-id="${r.id}">Delete</button>` : ''}</div></div>`).join('');
+      ${r.status !== 'final' ? `<button class="btn small danger" data-act="delRace" data-id="${r.id}">Delete</button>` : ''}</div></div>`).join('');
   return `<div class="card plain"><div class="h2">Load the ${s.year} calendar</div>
       <div class="muted small">Pulls the race dates and First Practice times from the public Jolpica F1 database. Races you already have are left alone. The pick deadline is set to the evening before First Practice, in ${esc(tz)}.</div>
       <form data-form="import" style="display:flex;gap:10px;align-items:flex-end">
@@ -349,10 +350,147 @@ async function scheduleAdmin() {
     <div class="list">${list || '<div class="muted" style="padding:8px 4px">No races yet.</div>'}</div>`;
 }
 
+/* ---------- team colours ---------- */
+const TEAM_COLORS = [['mercedes', '#27F4D2'], ['ferrari', '#E8002D'], ['mclaren', '#FF8000'], ['red bull', '#3671C6'], ['racing bulls', '#6692FF'], ['rb f1', '#6692FF'],
+  ['alpine', '#2293D1'], ['haas', '#B6BABD'], ['audi', '#C8102E'], ['sauber', '#C8102E'], ['williams', '#64C4FF'], ['aston', '#229971'], ['cadillac', '#B8B8C8']];
+const teamColor = t => { const k = String(t || '').toLowerCase(); const m = TEAM_COLORS.find(([n]) => k.includes(n)); return m ? m[1] : '#9AA0A8'; };
+const tbar = t => `<span style="display:block;width:3px;height:26px;border-radius:2px;background:${teamColor(t)};flex:none"></span>`;
+const fmtPts = n => (Math.round(Number(n) * 100) / 100).toString();
+
+/* ---------- picks (owners) ---------- */
+async function loadSheet(race) {
+  const [rows, fs, sc, mine, season] = await Promise.all([
+    S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id,drivers(code,name,team)').eq('race_id', race.id).order('row_rank'),
+    S.sb.from('fia_standings').select('after_round,driver_id,points').eq('season_id', race.season_id).lt('after_round', race.round).order('after_round', { ascending: false }),
+    S.sb.from('season_scoring').select('*').eq('season_id', race.season_id).eq('session_type', 'race').maybeSingle(),
+    S.sb.from('picks').select('row_rank').eq('race_id', race.id).eq('owner_id', S.me.user_id),
+    Promise.resolve(S.season)
+  ]);
+  for (const r of [rows, fs, sc, mine]) if (r.error) throw r.error;
+  const latest = fs.data.length ? fs.data[0].after_round : null;
+  const pts = {}; fs.data.filter(x => x.after_round === latest).forEach(x => pts[x.driver_id] = Number(x.points));
+  return { raceId: race.id, rows: rows.data.map(r => ({ ...r, fia: pts[r.driver_id] ?? 0 })), p1: Number((sc.data?.points_table || [12])[0]), mine: mine.data.map(x => x.row_rank).sort((a, b) => a - b) };
+}
+async function picksView() {
+  const s = S.season;
+  if (!s) return soon('Your picks');
+  await loadRaces();
+  const race = S.races.find(r => r.status === 'open' && r.sheet_published) || S.races.find(r => !['final', 'cancelled'].includes(r.status));
+  if (!race) return `<div class="card plain"><div class="h2">Your picks</div><div class="muted">There is no race to pick for right now.</div></div>`;
+  if (!race.sheet_published) return `<div class="card plain"><div class="h2">${esc(shortName(race.name))} · R${race.round}</div><div class="muted">The selection sheet isn't published yet. You'll see it here as soon as it is${race.pick_deadline ? ' (picks lock ' + esc(fmt(race.pick_deadline)) + ')' : ''}.</div></div>`;
+  const need = s.picks_per_owner;
+  if (!S.pc || S.pc.raceId !== race.id || S.pcStale) { S.pc = await loadSheet(race); S.sel = [...S.pc.mine]; S.pcStale = false; }
+  const locked = !race.pick_deadline || new Date(race.pick_deadline) <= new Date() || race.status !== 'open';
+  const byRank = Object.fromEntries(S.pc.rows.map(r => [r.row_rank, r]));
+  const head = `<div class="split" style="align-items:center;padding:4px 4px 0"><div><div class="eyebrow">Round ${race.round} · your picks</div><div class="big" style="font-size:30px;margin-top:4px">${esc(shortName(race.name))}</div></div>
+    ${race.pick_deadline ? (locked ? '<span class="pill grey">LOCKED</span>' : `<span class="pill" data-deadline="${esc(race.pick_deadline)}"></span>`) : ''}</div>`;
+  const colHead = `<div class="eyebrow" style="display:grid;grid-template-columns:30px 1fr 52px 56px;padding:0 12px">
+    <span>Row</span><span>Driver</span><span style="text-align:right">FIA pts</span><span style="text-align:right">1st pays</span></div>`;
+  const rows = S.pc.rows.map((r, i) => {
+    const on = S.sel.includes(r.row_rank);
+    const tag = locked ? 'div' : 'button';
+    return `<${tag} ${locked ? '' : `type="button" data-act="togglePick" data-row="${r.row_rank}" aria-pressed="${on}"`} class="tr" style="width:100%;border:0;color:inherit;text-align:left;grid-template-columns:30px 1fr 52px 56px;min-height:46px;cursor:${locked ? 'default' : 'pointer'};background:${on ? 'var(--you)' : i % 2 ? 'var(--row2)' : 'var(--row)'};${on ? 'box-shadow:inset 0 0 0 1px var(--brick);' : ''}">
+      <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>
+      <span style="display:flex;align-items:center;gap:9px">${tbar(r.drivers?.team)}<span style="display:flex;flex-direction:column;gap:1px">
+        <span class="nm">${esc(r.drivers?.name || '?')}${on ? ' <span style="color:var(--brick)">✓</span>' : ''}</span>
+        <span class="mono" style="font-size:10px;color:${on ? 'var(--amber)' : 'var(--mute)'}">× ${Number(r.multiplier).toFixed(1)}</span></span></span>
+      <span class="num muted" style="font-size:12px">${fmtPts(r.fia)}</span>
+      <span class="num" style="font-weight:700;font-size:13px">${(Number(r.multiplier) * S.pc.p1).toFixed(1)}</span></${tag}>`;
+  }).join('');
+  const names = S.sel.map(x => (byRank[x]?.drivers?.name || '').split(' ').slice(-1)[0]).join(' · ');
+  const footer = locked ? '' : `<div class="card" style="position:sticky;bottom:calc(64px + env(safe-area-inset-bottom));gap:10px;border-radius:16px">
+      <div class="split" style="align-items:center"><span class="small muted">${S.sel.length ? esc(names) : 'Tap ' + need + ' rows'}</span><span class="mono small" style="color:${S.sel.length === need ? 'var(--green)' : 'var(--mute)'}">${S.sel.length} / ${need}</span></div>
+      <button class="btn" data-act="savePicks" ${S.sel.length === need ? '' : 'disabled'}>${S.pc.mine.length ? 'Update picks' : 'Save picks'}</button></div>`;
+  let everyone = '';
+  if (locked) {
+    const all = await S.sb.from('picks').select('owner_id,row_rank,profiles(display_name)').eq('race_id', race.id);
+    if (!all.error && all.data.length) {
+      const g = {}; all.data.forEach(p => { (g[p.owner_id] ||= { name: p.profiles?.display_name || '?', rows: [] }).rows.push(p.row_rank); });
+      everyone = `<div class="sect"><span class="h2">Everyone's picks</span></div><div class="list">${Object.entries(g).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, o], i) =>
+        `<div class="tr${id === S.me.user_id ? ' you' : ''}" style="grid-template-columns:1fr;padding:8px 12px;gap:2px"><span class="nm">${esc(o.name)}${id === S.me.user_id ? '<span class="tag">YOU</span>' : ''}</span>
+        <span class="small muted">${o.rows.sort((a, b) => a - b).map(r => esc(byRank[r]?.drivers?.name || '?') + ' (×' + Number(byRank[r]?.multiplier).toFixed(1) + ')').join(' · ')}</span></div>`).join('')}</div>`;
+    }
+  }
+  return `${head}<div class="muted small" style="padding:0 4px">${locked ? 'Picks are locked.' : 'Pick ' + need + ' rows. Your pick is the row, so if a driver is swapped, you keep that row and its multiplier.' + (race.pick_deadline ? ' Locks ' + esc(fmt(race.pick_deadline)) + '.' : '')}</div>
+    <div class="list">${colHead}${rows}</div>${footer}${everyone}`;
+}
+
+/* ---------- admin: drivers & grid ---------- */
+const JOLPICA = 'https://api.jolpi.ca/ergast/f1';
+async function jolpica(path) {
+  const res = await fetch(`${JOLPICA}/${path}`);
+  if (!res.ok) throw new Error('The F1 data service answered with an error (' + res.status + ').');
+  return (await res.json()).MRData;
+}
+async function gridAdmin() {
+  if (!can('schedule')) return '<div class="card plain muted">You do not have the Schedule privilege.</div>';
+  const s = S.season; if (!s) return '<div class="card plain muted">Create a season first.</div>';
+  await loadRaces();
+  const [dr, ent, fsr] = await Promise.all([
+    S.sb.from('drivers').select('*').order('name'),
+    S.sb.from('race_entries').select('race_id,driver_id').in('race_id', S.races.length ? S.races.map(r => r.id) : [-1]),
+    S.sb.from('fia_standings').select('after_round').eq('season_id', s.id)
+  ]);
+  for (const r of [dr, ent, fsr]) if (r.error) throw r.error;
+  const next = S.races.find(r => r.status === 'scheduled') || S.races[0];
+  const onGrid = new Set(ent.data.filter(e => next && e.race_id === next.id).map(e => e.driver_id));
+  const rounds = [...new Set(fsr.data.map(x => x.after_round))].sort((a, b) => a - b);
+  const nMult = (s.multipliers || []).length;
+  const list = dr.data.map((d, i) => `<label class="tr" style="grid-template-columns:30px 1fr;min-height:44px;gap:8px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
+      <input type="checkbox" form="gridform" name="d" value="${d.id}" ${onGrid.has(d.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--brick)">
+      <span style="display:flex;align-items:center;gap:9px">${tbar(d.team)}<span><span class="nm">${esc(d.name)}</span> <span class="mono small muted">${esc(d.code || '')}</span><div class="small muted">${esc(d.team || 'team not set')}</div></span></span></label>`).join('');
+  return `<div class="card plain"><div class="h2">1 · Drivers</div>
+      <div class="muted small">Loads driver names, codes and teams from the F1 data service. For a new season that isn't published yet, it uses last season's list; you can then add or untick drivers.</div>
+      <form data-form="importdrivers" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="id-y">Take drivers from</label>
+        <select class="inp" id="id-y" name="year">${[s.year, s.year - 1, s.year - 2].map(y => `<option value="${y}">${y} season</option>`).join('')}</select></div><button class="btn" type="submit">Load drivers</button></form>
+      <details><summary class="small muted" style="min-height:44px;display:flex;align-items:center;cursor:pointer">Add one by hand</summary>
+        <form data-form="adddriver" style="display:flex;flex-direction:column;gap:10px">
+          <div class="grid2"><div class="field"><label for="ad-n">Name</label><input class="inp" id="ad-n" name="name" placeholder="Rafael Camara" required></div><div class="field"><label for="ad-c">3-letter code</label><input class="inp" id="ad-c" name="code" maxlength="3" placeholder="CAM" required></div></div>
+          <div class="field"><label for="ad-t">Team</label><input class="inp" id="ad-t" name="team" placeholder="Mercedes"></div><button class="btn ghost" type="submit">Add driver</button></form></details></div>
+    <div class="card plain"><div class="h2">2 · Who is on the grid</div>
+      <div class="muted small">Tick the drivers on the grid (${nMult} multipliers are set for ${s.year}, so tick exactly ${nMult}). This is applied to every race that hasn't had its sheet built.</div>
+      <form id="gridform" data-form="savegrid" style="display:flex;flex-direction:column;gap:8px"><div class="list">${list || '<div class="muted small" style="padding:6px">Load the drivers first.</div>'}</div>
+      <button class="btn" type="submit" ${dr.data.length ? '' : 'disabled'}>Save grid to ${S.races.filter(r => r.status === 'scheduled').length} upcoming races</button></form></div>
+    <div class="card plain"><div class="h2">3 · FIA standings</div>
+      <div class="muted small">The selection sheet is ordered by the FIA standings after the previous round. Round 0 is the starting order before the season (last season's final standings). Loaded so far: ${rounds.length ? 'after rounds ' + rounds.join(', ') : 'none'}.</div>
+      <form data-form="importstandings" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="is-r">Standings after round</label>
+        <input class="inp" id="is-r" name="round" type="number" min="0" max="30" value="${Math.max(0, ...rounds) ? Math.max(...rounds) + 1 : 0}"></div><button class="btn" type="submit">Load standings</button></form></div>`;
+}
+
+/* ---------- admin: selection sheets ---------- */
+async function sheetsAdmin() {
+  if (!can('sheets')) return '<div class="card plain muted">You do not have the Selection sheets privilege.</div>';
+  const s = S.season; if (!s) return '<div class="card plain muted">Create a season first.</div>';
+  await loadRaces();
+  const open = S.races.filter(r => !['final', 'cancelled'].includes(r.status));
+  if (!open.length) return '<div class="card plain muted">No upcoming races.</div>';
+  const sel = open.find(r => r.id === S.sheetRace) || open[0]; S.sheetRace = sel.id;
+  const [sh, ent] = await Promise.all([
+    loadSheet(sel),
+    S.sb.from('race_entries').select('driver_id', { count: 'exact', head: true }).eq('race_id', sel.id)
+  ]);
+  const nEnt = ent.count || 0, nMult = (s.multipliers || []).length;
+  const table = sh.rows.map((r, i) => `<div class="tr" style="grid-template-columns:30px 1fr 56px 56px;min-height:40px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><span class="mono small muted">${r.row_rank}</span>
+      <span style="display:flex;align-items:center;gap:9px">${tbar(r.drivers?.team)}<span class="nm">${esc(r.drivers?.name)} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span></span>
+      <span class="num muted" style="font-size:12px">${fmtPts(r.fia)}</span><span class="num" style="font-size:12px">× ${Number(r.multiplier).toFixed(1)}</span></div>`).join('');
+  return `<div class="card plain"><div class="field"><label for="sh-r">Race</label><select class="inp" id="sh-r" data-change="sheetrace">${open.map(r => `<option value="${r.id}" ${r.id === sel.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))}</option>`).join('')}</select></div>
+      <div class="rowbtns"><span class="pill ${sel.sheet_published ? 'green' : 'grey'}">${sel.sheet_published ? 'PUBLISHED' : sh.rows.length ? 'DRAFT' : 'NO SHEET YET'}</span>
+        <span class="small muted">${nEnt} drivers on the grid · ${nMult} multipliers ${nEnt === nMult ? '✓' : '(these must match)'}</span></div></div>
+    <div class="card plain"><div class="h2">Build the sheet</div>
+      <div class="muted small">Orders drivers by the FIA standings after round ${sel.round - 1}, with the multipliers by row. To place a driver in a particular row, list them below, like <b>CAM:22, OCO:21</b>.</div>
+      <form data-form="gensheet" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="gs-p">Pin drivers to rows (optional)</label><input class="inp" id="gs-p" name="pins" placeholder="CAM:22"></div>
+        <button class="btn" type="submit">${sh.rows.length ? 'Rebuild sheet' : 'Build sheet'}</button></form></div>
+    ${sh.rows.length ? `<div class="sect"><span class="h2">Preview</span><span class="small muted">${sh.rows.length} rows</span></div><div class="list">${table}</div>
+      <div class="rowbtns">${sel.sheet_published ? '' : `<button class="btn" style="flex:1" data-act="publishSheet" data-id="${sel.id}">Publish to owners</button>`}</div>
+      <div class="card plain"><div class="h2">Swap a driver</div><div class="muted small">A late change keeps the owners' rows and multipliers.</div>
+        <form data-form="swapdriver" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="sw-o">Out (code)</label><input class="inp" id="sw-o" name="out" maxlength="3" required></div>
+          <div class="field" style="flex:1"><label for="sw-i">In (code)</label><input class="inp" id="sw-i" name="inn" maxlength="3" required></div><button class="btn" type="submit">Swap</button></form></div>` : ''}`;
+}
+
 /* ---------- actions (buttons) ---------- */
 const act = {
   reload: () => location.reload(),
-  async signout() { await S.sb.auth.signOut(); S.me = null; S.season = null; S.seasonsLoaded = false; location.hash = '#/home'; render(); },
+  async signout() { await S.sb.auth.signOut(); S.me = null; S.season = null; S.pc = null; S.seasonsLoaded = false; location.hash = '#/home'; render(); },
   authmode(el, ev) { ev.preventDefault(); authView($('#app'), el.dataset.mode); },
   async forgot(el, ev) {
     ev.preventDefault(); const email = prompt('Enter your email and we will send a reset link:'); if (!email) return;
@@ -390,12 +528,25 @@ const act = {
       ${PERMS.map(([k, l]) => `<label class="check"><input type="checkbox" name="perm" value="${k}" ${(p.permissions || []).includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}
       <div class="rowbtns" style="margin-top:6px"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
   },
+  togglePick(el) {
+    const r = +el.dataset.row; const need = S.season.picks_per_owner;
+    if (S.sel.includes(r)) S.sel = S.sel.filter(x => x !== r); else if (S.sel.length < need) S.sel = [...S.sel, r]; else { flash(`You can only pick ${need}. Tap one to remove it first.`, 'err'); }
+    const y = window.scrollY; render().then(() => window.scrollTo(0, y));
+  },
+  async savePicks() {
+    const r = await run(() => S.sb.rpc('submit_picks', { p_race_id: S.pc.raceId, p_rows: [...S.sel].sort((a, b) => a - b) }), 'Picks saved.');
+    S.pcStale = true; render();
+  },
+  async publishSheet(el) {
+    if (!confirm('Publish this sheet? Owners will be able to see it and make picks.')) return;
+    await run(() => S.sb.rpc('publish_sheet', { p_race_id: +el.dataset.id }), 'Sheet published. Owners can pick now.'); S.pcStale = true; render();
+  },
   closeDlg: closeDialog,
   async genPots() {
     if (!confirm('Generate random race pots for the races that have not started? Existing pots on those races are replaced.')) return;
     await run(() => S.sb.rpc('generate_pots', { p_season_id: S.season.id }), 'Race pots generated.'); render();
   },
-  async delRace(el) { if (!confirm('Delete this race?')) return; await run(() => S.sb.from('races').delete().eq('id', el.dataset.id), 'Race deleted.'); render(); },
+  async delRace(el) { if (!confirm('Delete this race, its sheet and any picks?')) return; await run(() => S.sb.from('races').delete().eq('id', el.dataset.id), 'Race deleted.'); render(); },
   editRace(el) {
     const r = S.races.find(x => x.id === +el.dataset.id); const tz = S.season.timezone;
     dialog(`<form data-form="editrace" data-id="${r.id}" style="display:flex;flex-direction:column;gap:10px">
@@ -421,6 +572,52 @@ const forms = {
     const { data, error } = await S.sb.auth.signUp({ email: d.get('email').trim(), password: d.get('password'), options: { data: { display_name: (d.get('name') || '').trim() } } });
     if (error) { flash(error.message, 'err'); authView($('#app'), 'create'); return; }
     if (!data.session) { flash('Account created. Check your email to confirm it, then sign in.', 'ok'); authView($('#app')); }
+  },
+  async importdrivers(f) {
+    const year = +new FormData(f).get('year');
+    let st; try { st = (await jolpica(`${year}/driverStandings.json?limit=100`)).StandingsTable.StandingsLists[0]?.DriverStandings || []; } catch (e) { flash(e.message, 'err'); return render(); }
+    if (!st.length) { flash(`The ${year} driver list isn't available yet. Try last season, or add drivers by hand.`, 'err'); return render(); }
+    const rows = st.filter(x => x.Driver.code).map(x => ({ code: x.Driver.code, name: `${x.Driver.givenName} ${x.Driver.familyName}`, team: x.Constructors?.at(-1)?.name || null }));
+    const r = await run(() => S.sb.from('drivers').upsert(rows, { onConflict: 'code' }), `Loaded ${rows.length} drivers.`); render();
+  },
+  async adddriver(f) {
+    const d = new FormData(f);
+    await run(() => S.sb.from('drivers').upsert({ code: d.get('code').trim().toUpperCase(), name: d.get('name').trim(), team: d.get('team').trim() || null }, { onConflict: 'code' }), 'Driver saved.'); render();
+  },
+  async savegrid(f) {
+    const ids = new FormData(f).getAll('d').map(Number); const s = S.season;
+    if (ids.length !== (s.multipliers || []).length && !confirm(`You ticked ${ids.length} drivers but there are ${s.multipliers.length} multipliers. A sheet can't be built until they match. Save anyway?`)) return;
+    const targets = S.races.filter(r => r.status === 'scheduled').map(r => r.id);
+    if (!targets.length) { flash('There are no upcoming races to apply this to. Add the calendar first.', 'err'); return render(); }
+    const del = await S.sb.from('race_entries').delete().in('race_id', targets);
+    if (del.error) { flash(del.error.message, 'err'); return render(); }
+    const rows = targets.flatMap(rid => ids.map(did => ({ race_id: rid, driver_id: did })));
+    await run(() => S.sb.from('race_entries').insert(rows), `Grid saved to ${targets.length} races.`); render();
+  },
+  async importstandings(f) {
+    const round = +new FormData(f).get('round'); const s = S.season;
+    let list; try {
+      const path = round === 0 ? `${s.year - 1}/driverStandings.json?limit=100` : `${s.year}/${round}/driverStandings.json?limit=100`;
+      list = (await jolpica(path)).StandingsTable.StandingsLists[0]?.DriverStandings || [];
+    } catch (e) { flash(e.message, 'err'); return render(); }
+    if (!list.length) { flash(`No standings are published for ${round === 0 ? 'last season' : 'round ' + round} yet.`, 'err'); return render(); }
+    const known = new Set((await S.sb.from('drivers').select('code')).data.map(d => d.code));
+    const rows = list.filter(x => known.has(x.Driver.code)).map(x => ({ code: x.Driver.code, points: Number(x.points), tiebreak_points: Number(x.points) === 0 ? 1 / Number(x.position) : 0 }));
+    const skipped = list.length - rows.length;
+    await run(() => S.sb.rpc('import_fia_standings', { p_season_id: s.id, p_after_round: round, p_rows: rows }), `Loaded standings after round ${round} for ${rows.length} drivers${skipped ? ` (${skipped} not on your driver list were skipped)` : ''}.`); render();
+  },
+  async gensheet(f) {
+    const pins = {}; const txt = (new FormData(f).get('pins') || '').trim();
+    if (txt) for (const part of txt.split(/[,\s]+/).filter(Boolean)) { const [c, r] = part.split(':'); if (!c || !+r) { flash('Pins look like CAM:22, OCO:21', 'err'); return render(); } pins[c.toUpperCase()] = +r; }
+    const race = S.races.find(r => r.id === S.sheetRace);
+    const have = await S.sb.from('picks').select('owner_id', { count: 'exact', head: true }).eq('race_id', race.id);
+    const replace = (have.count || 0) > 0;
+    if (replace && !confirm('Owners have already picked for this race. Rebuilding the sheet clears their picks. Continue?')) return;
+    const r = await run(() => S.sb.rpc('generate_sheet', { p_race_id: race.id, p_forced: pins, p_replace: replace }), 'Sheet built. Check the preview, then publish.'); S.pcStale = true; render();
+  },
+  async swapdriver(f) {
+    const d = new FormData(f);
+    await run(() => S.sb.rpc('replace_driver', { p_race_id: S.sheetRace, p_out_code: d.get('out').trim().toUpperCase(), p_in_code: d.get('inn').trim().toUpperCase() }), 'Driver swapped.'); S.pcStale = true; render();
   },
   async newpw(f) {
     const { error } = await S.sb.auth.updateUser({ password: new FormData(f).get('password') });
@@ -504,6 +701,7 @@ document.addEventListener('submit', async e => {
 });
 document.addEventListener('change', e => {
   const el = e.target.closest('[data-change]'); if (!el) return;
-  if (el.dataset.change === 'season') { localStorage.setItem('seasonId', el.value); S.season = S.seasons.find(s => s.id === +el.value); loadRaces().then(render); }
+  if (el.dataset.change === 'sheetrace') { S.sheetRace = +el.value; render(); return; }
+  if (el.dataset.change === 'season') { S.pc = null; localStorage.setItem('seasonId', el.value); S.season = S.seasons.find(s => s.id === +el.value); loadRaces().then(render); }
 });
 boot();
