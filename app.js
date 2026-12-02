@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.2.0
+/* F1 Fantasy League - app v0.2.1
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -437,7 +437,7 @@ async function gridAdmin() {
   const rounds = [...new Set(fsr.data.map(x => x.after_round))].sort((a, b) => a - b);
   const nMult = (s.multipliers || []).length;
   const list = dr.data.map((d, i) => `<label class="tr" style="grid-template-columns:30px 1fr;min-height:44px;gap:8px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
-      <input type="checkbox" form="gridform" name="d" value="${d.id}" ${onGrid.has(d.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--brick)">
+      <input type="checkbox" data-change="gridtoggle" value="${d.id}" ${onGrid.has(d.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--brick)">
       <span style="display:flex;align-items:center;gap:9px">${tbar(d.team)}<span><span class="nm">${esc(d.name)}</span> <span class="mono small muted">${esc(d.code || '')}</span><div class="small muted">${esc(d.team || 'team not set')}</div></span></span></label>`).join('');
   return `<div class="card plain"><div class="h2">1 · Drivers</div>
       <div class="muted small">Loads driver names, codes and teams from the F1 data service. For a new season that isn't published yet, it uses last season's list; you can then add or untick drivers.</div>
@@ -448,15 +448,29 @@ async function gridAdmin() {
           <div class="grid2"><div class="field"><label for="ad-n">Name</label><input class="inp" id="ad-n" name="name" placeholder="Rafael Camara" required></div><div class="field"><label for="ad-c">3-letter code</label><input class="inp" id="ad-c" name="code" maxlength="3" placeholder="CAM" required></div></div>
           <div class="field"><label for="ad-t">Team</label><input class="inp" id="ad-t" name="team" placeholder="Mercedes"></div><button class="btn ghost" type="submit">Add driver</button></form></details></div>
     <div class="card plain"><div class="h2">2 · Who is on the grid</div>
-      <div class="muted small">Tick the drivers on the grid (${nMult} multipliers are set for ${s.year}, so tick exactly ${nMult}). This is applied to every race that hasn't had its sheet built.</div>
-      <form id="gridform" data-form="savegrid" style="display:flex;flex-direction:column;gap:8px"><div class="list">${list || '<div class="muted small" style="padding:6px">Load the drivers first.</div>'}</div>
-      <button class="btn" type="submit" ${dr.data.length ? '' : 'disabled'}>Save grid to ${S.races.filter(r => r.status === 'scheduled').length} upcoming races</button></form></div>
+      <div class="muted small">Tick the drivers on the ${s.year} grid. Each tick is saved straight away to every race that hasn't had its sheet built. You need exactly ${nMult} (one per multiplier).</div>
+      <div id="gridcount" class="msg" role="status">${onGrid.size} ticked · ${nMult} needed ${onGrid.size === nMult ? '✓' : ''}</div>
+      <div class="list">${list || '<div class="muted small" style="padding:6px">Load the drivers first.</div>'}</div></div>
     <div class="card plain"><div class="h2">3 · FIA standings</div>
       <div class="muted small">The selection sheet is ordered by the FIA standings after the previous round. Round 0 is the starting order before the season (last season's final standings). Loaded so far: ${rounds.length ? 'after rounds ' + rounds.join(', ') : 'none'}.</div>
       <form data-form="importstandings" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="is-r">Standings after round</label>
         <input class="inp" id="is-r" name="round" type="number" min="0" max="30" value="${Math.max(0, ...rounds) ? Math.max(...rounds) + 1 : 0}"></div><button class="btn" type="submit">Load standings</button></form></div>`;
 }
 
+function updateGridCount() {
+  const n = document.querySelectorAll('input[data-change=gridtoggle]:checked').length, m = (S.season.multipliers || []).length, c = $('#gridcount');
+  if (c) c.textContent = `${n} ticked · ${m} needed ${n === m ? '✓' : ''}`;
+}
+async function gridToggle(el) {
+  const targets = S.races.filter(r => r.status === 'scheduled').map(r => r.id);
+  if (!targets.length) { el.checked = !el.checked; flash('There are no upcoming races yet. Add the race calendar first (Races tab).', 'err'); return render(); }
+  const did = +el.value;
+  const { error } = el.checked
+    ? await S.sb.from('race_entries').upsert(targets.map(race_id => ({ race_id, driver_id: did })), { onConflict: 'race_id,driver_id' })
+    : await S.sb.from('race_entries').delete().in('race_id', targets).eq('driver_id', did);
+  if (error) { el.checked = !el.checked; flash(error.message, 'err'); return render(); }
+  updateGridCount();
+}
 /* ---------- admin: selection sheets ---------- */
 async function sheetsAdmin() {
   if (!can('sheets')) return '<div class="card plain muted">You do not have the Selection sheets privilege.</div>';
@@ -464,7 +478,12 @@ async function sheetsAdmin() {
   await loadRaces();
   const open = S.races.filter(r => !['final', 'cancelled'].includes(r.status));
   if (!open.length) return '<div class="card plain muted">No upcoming races.</div>';
-  const sel = open.find(r => r.id === S.sheetRace) || open[0]; S.sheetRace = sel.id;
+  if (!open.find(r => r.id === S.sheetRace)) {
+    const fs = await S.sb.from('fia_standings').select('after_round').eq('season_id', s.id).order('after_round', { ascending: false }).limit(1);
+    const lastRd = fs.data?.[0]?.after_round;
+    S.sheetRace = (lastRd != null && open.find(r => r.round === lastRd + 1)?.id) || open[0].id;
+  }
+  const sel = open.find(r => r.id === S.sheetRace);
   const [sh, ent] = await Promise.all([
     loadSheet(sel),
     S.sb.from('race_entries').select('driver_id', { count: 'exact', head: true }).eq('race_id', sel.id)
@@ -475,7 +494,8 @@ async function sheetsAdmin() {
       <span class="num muted" style="font-size:12px">${fmtPts(r.fia)}</span><span class="num" style="font-size:12px">× ${Number(r.multiplier).toFixed(1)}</span></div>`).join('');
   return `<div class="card plain"><div class="field"><label for="sh-r">Race</label><select class="inp" id="sh-r" data-change="sheetrace">${open.map(r => `<option value="${r.id}" ${r.id === sel.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))}</option>`).join('')}</select></div>
       <div class="rowbtns"><span class="pill ${sel.sheet_published ? 'green' : 'grey'}">${sel.sheet_published ? 'PUBLISHED' : sh.rows.length ? 'DRAFT' : 'NO SHEET YET'}</span>
-        <span class="small muted">${nEnt} drivers on the grid · ${nMult} multipliers ${nEnt === nMult ? '✓' : '(these must match)'}</span></div></div>
+        <span class="small muted">${nEnt} drivers on the grid · ${nMult} multipliers ${nEnt === nMult ? '✓' : '(these must match)'}</span></div>
+      ${nEnt === 0 ? '<div class="msg err">No drivers are on the grid for this race yet. Tick them under Admin → Grid first.</div>' : ''}</div>
     <div class="card plain"><div class="h2">Build the sheet</div>
       <div class="muted small">Orders drivers by the FIA standings after round ${sel.round - 1}, with the multipliers by row. To place a driver in a particular row, list them below, like <b>CAM:22, OCO:21</b>.</div>
       <form data-form="gensheet" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="gs-p">Pin drivers to rows (optional)</label><input class="inp" id="gs-p" name="pins" placeholder="CAM:22"></div>
@@ -701,6 +721,7 @@ document.addEventListener('submit', async e => {
 });
 document.addEventListener('change', e => {
   const el = e.target.closest('[data-change]'); if (!el) return;
+  if (el.dataset.change === 'gridtoggle') { gridToggle(el); return; }
   if (el.dataset.change === 'sheetrace') { S.sheetRace = +el.value; render(); return; }
   if (el.dataset.change === 'season') { S.pc = null; localStorage.setItem('seasonId', el.value); S.season = S.seasons.find(s => s.id === +el.value); loadRaces().then(render); }
 });
