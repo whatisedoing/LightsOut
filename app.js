@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.7.1
+/* F1 Fantasy League - app v0.8.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.7.1';
+const VERSION = '0.8.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -112,7 +112,7 @@ async function boot() {
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
   S.tab = ['home', 'picks', 'race', 'money', 'admin', 'profile'].includes(h[0]) ? h[0] : 'home';
-  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results'].includes(h[1])) S.adminTab = h[1];
+  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts'].includes(h[1])) S.adminTab = h[1];
 }
 function tick() { document.querySelectorAll('[data-deadline]').forEach(el => el.textContent = countdown(el.dataset.deadline)); }
 
@@ -168,7 +168,7 @@ async function render() {
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">${icons.gear}</svg></a></div></div>
       <main>${body}</main>
       <nav class="tabs" aria-label="Main">${tabs.map(([k, l]) => `<a href="#/${k}" class="${S.tab === k ? 'on' : ''}">${svg(k)}${l}</a>`).join('')}</nav>`;
-    tick(); initSortables();
+    tick(); initSortables(); if (S.tab === 'profile') initPush();
   } catch (e) {
     app.innerHTML = `<div class="center"><div class="msg err">${esc(e.message || e)}</div><button class="btn" data-act="reload">Try again</button></div>`;
   }
@@ -249,7 +249,10 @@ async function homeView() {
       <span class="nm">${esc(t.display_name)}${you ? '<span class="tag">YOU</span>' : ''}</span>
       <span class="num">${money(t.earned)}</span><span class="num" style="font-size:12px;color:${col}">${lastRound ? '+' + g.toFixed(2) : ''}</span></div>`;
   }).join('');
-  return `${notices}${card}
+  const nudge = pushSupported() && !S.me.notify_push && Notification.permission !== 'denied' && localStorage.getItem('pushNudge') !== '1'
+    ? `<div class="card" style="border-top-color:var(--amber)"><div class="eyebrow">Never miss a deadline</div><div>Get a reminder on this device before picks lock.</div>
+        <div class="rowbtns"><button class="btn small" data-act="pushOn">Turn on reminders</button><button class="btn small ghost" data-act="nudgeLater">Not now</button></div></div>` : '';
+  return `${nudge}${notices}${card}
     <div class="sect"><span class="h2">Season standings</span><span class="mono small muted">${lastRound ? 'AFTER R' + lastRound : 'NO RACES YET'} · $ EARNED</span></div>
     <div class="list">${rows || '<div class="muted" style="padding:12px 4px">No owners in this season yet.</div>'}</div>
     ${S.chart && S.chart.rounds.length ? `<div class="sect"><span class="h2">Race by race</span><span class="mono small muted">CUMULATIVE $ · BY RACE #</span></div>
@@ -308,6 +311,23 @@ function tzOptions(selected) {
   ok.sort((a, b) => a.off - b.off || a.z.localeCompare(b.z));
   return ok.map(({ z }) => `<option value="${esc(z)}" ${z === selected ? 'selected' : ''}>${esc(tzLabel(z, now))}</option>`).join('');
 }
+/* ---------- reminders (push) ---------- */
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64u = k => { const p = '='.repeat((4 - k.length % 4) % 4), b = atob((k + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function initPush() {
+  const box = $('#pushbox'); if (!box) return;
+  const test = `<button class="btn small ghost" data-act="testNotify">Send me a test reminder</button>`;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  if (!pushSupported()) {
+    box.innerHTML = `<div>${ios && !standalone ? 'On an iPhone, push works once the app is on your Home Screen: tap the Share button, choose <b>Add to Home Screen</b>, then open the app from there and come back to this page.' : "This browser can't do push reminders. Email reminders still work."}</div><div class="rowbtns">${test}</div>`; return;
+  }
+  let sub = null; try { sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); } catch (e) {}
+  if (!$('#pushbox')) return;
+  if (Notification.permission === 'denied') { $('#pushbox').innerHTML = `<div style="color:var(--amber)">Notifications are blocked for this app. Allow them in your phone or browser settings, then reload.</div><div class="rowbtns">${test}</div>`; return; }
+  $('#pushbox').innerHTML = sub && S.me.notify_push
+    ? `<div style="color:var(--green);font-weight:600">✓ Push is on for this device</div><div class="rowbtns">${test}<button class="btn small ghost" data-act="pushOff">Turn off</button></div>`
+    : `<div class="rowbtns"><button class="btn small" data-act="pushOn">Turn on push for this device</button>${test}</div>`;
+}
 function profileView() {
   const m = S.me;
   return `<div class="card plain"><div class="h2">Your profile</div>
@@ -315,8 +335,10 @@ function profileView() {
       <div class="field"><label for="p-name">Display name</label><input class="inp" id="p-name" name="name" value="${esc(m.display_name)}" required></div>
       <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${tzOptions(m.timezone)}</select></div>
       <label class="check"><input type="checkbox" name="email" ${m.notify_email ? 'checked' : ''}> Email me pick reminders</label>
-      <label class="check"><input type="checkbox" name="push" ${m.notify_push ? 'checked' : ''}> Push reminders on this device <span class="muted small">(switched on in a later build)</span></label>
       <button class="btn" type="submit">Save</button></form></div>
+    <div class="card plain"><div class="h2">Pick reminders</div>
+      <div class="small muted">You get a nudge before picks lock if you haven't made all of them yet. Email is the checkbox above. Push pops up on your phone and is set up per device.</div>
+      <div id="pushbox" class="small muted">Checking this device…</div></div>
     <div class="card plain"><div class="muted small">Signed in as ${esc(S.session.user.email)}</div>
       <button class="btn ghost" data-act="signout">Sign out</button><div class="ver">App version v${VERSION}</div></div>`;
 }
@@ -324,11 +346,35 @@ function profileView() {
 /* ---------- admin ---------- */
 async function adminView() {
   const t = S.adminTab;
-  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
-  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : await scheduleAdmin();
+  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results'], ['alerts', 'Alerts']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : t === 'alerts' ? await alertsAdmin() : await scheduleAdmin();
   return seg + body;
 }
 
+async function alertsAdmin() {
+  if (!can('settings')) return `<div class="card plain"><div class="muted">You need the settings permission to manage reminders.</div></div>`;
+  const [a, q] = await Promise.all([S.sb.rpc('get_notify_admin'), S.sb.from('notification_queue').select('id,channel,kind,status,error,title,created_at,profiles(display_name)').order('id', { ascending: false }).limit(25)]);
+  if (a.error) return `<div class="card plain"><div class="h2">Reminders</div><div class="msg err">${esc(a.error.message)}</div><div class="small muted">If this says a function does not exist, the v0.8 database step has not been run yet.</div></div>`;
+  const c = a.data, hrs = new Set(c.remind_hours || []), url = c.app_url || (location.origin + location.pathname.replace(/index\.html$/, ''));
+  const stPill = st => st === 'sent' ? '<span class="pill green">SENT</span>' : st === 'failed' ? '<span class="pill" style="color:var(--danger)">FAILED</span>' : st === 'skipped' ? '<span class="pill grey">SKIPPED</span>' : '<span class="pill grey">WAITING</span>';
+  const lbl = h => h === 1 ? '1 hour' : h % 24 === 0 ? h / 24 + (h === 24 ? ' day' : ' days') : h + ' hours';
+  const log = (q.data || []).map(r => `<div class="small" style="display:flex;gap:8px;justify-content:space-between;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
+      <div style="min-width:0"><b>${esc(r.profiles?.display_name || '?')}</b> · ${esc(r.channel)}${r.kind === 'test' ? ' · test' : ''}<div class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.error || r.title)}</div></div>
+      <div style="text-align:right;white-space:nowrap">${stPill(r.status)}<div class="mono muted" style="font-size:11px">${esc(fmt(r.created_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</div></div></div>`).join('');
+  return `<div class="card plain"><div class="h2">Pick reminders</div>
+    <div class="muted small">Every 5 minutes the app checks each open race. Owners who haven't made all their picks get a reminder at each time below. If a time has already passed when the sheet opens, they get just the closest one.</div>
+    <form data-form="alerts" style="display:flex;flex-direction:column;gap:12px">
+      <div class="field"><span class="lbl">Remind them this long before the deadline</span>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">${[72, 48, 24, 12, 6, 3, 2, 1].map(h => `<label class="check"><input type="checkbox" name="h${h}" ${hrs.has(h) ? 'checked' : ''}> ${lbl(h)}</label>`).join('')}</div></div>
+      <div class="field"><label for="al-url">App web address (used for the link in emails)</label><input class="inp" id="al-url" name="url" type="url" value="${esc(url)}" placeholder="https://yourname.github.io/f1-league/"></div>
+      <button class="btn" type="submit">Save</button></form></div>
+    <div class="card plain"><div class="h2">Who will be reminded</div>
+      <div style="display:flex;flex-direction:column;gap:6px">${[['Owners (approved)', c.owners], ['With push on a device', c.push_owners], ['With email switched on', c.email_owners], ['Waiting to send', c.pending]].map(([l, v]) => `<div class="split small"><span class="muted">${l}</span><span class="mono">${esc(v)}</span></div>`).join('')}</div>
+      <div class="rowbtns"><button class="btn small ghost" data-act="remindNow">Check and send now</button><button class="btn small ghost" data-act="testNotify">Send me a test</button></div>
+      <div class="small muted">"Check and send now" does what the 5-minute check does, so it only sends to owners who are due a reminder.</div></div>
+    <div class="card plain"><div class="h2">Recent messages</div>${log || '<div class="small muted">Nothing sent yet.</div>'}
+      <div class="small muted">"Skipped · Email is not set up yet" means the email password step from the setup notes is still to do. Push works without it.</div></div>`;
+}
 async function ownersAdmin() {
   if (!can('owners')) return '<div class="card plain muted">You do not have the Owners privilege.</div>';
   const [pr, inv, so] = await Promise.all([
@@ -979,6 +1025,37 @@ const act = {
     if (!confirm('Delete ALL placeholder owners and everything they own (picks, points, payments)? Real accounts are not touched. This can\'t be undone.')) return;
     const r = await run(() => S.sb.rpc('delete_all_placeholders')); if (r) flash(`Deleted ${r.data} placeholders.`, 'ok'); S.chart = null; render();
   },
+  async pushOn() {
+    try {
+      if (!pushSupported()) throw new Error("This browser can't do push reminders.");
+      if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications are blocked. Allow them for this app in your phone or browser settings, then try again.');
+      const reg = await navigator.serviceWorker.ready, k = await S.sb.rpc('get_vapid_public');
+      if (k.error || !k.data) throw new Error('Reminders are not set up on the server yet (the v0.8 database step).');
+      const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(k.data) });
+      const j = sub.toJSON(), r = await S.sb.rpc('save_push_subscription', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_ua: navigator.userAgent.slice(0, 200) });
+      if (r.error) throw r.error;
+      await loadMe(); flash('Push reminders are on for this device.', 'ok');
+    } catch (e) { flash(e.message || String(e), 'err'); }
+    render();
+  },
+  async pushOff() {
+    try {
+      const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+      if (sub) { const ep = sub.endpoint; await sub.unsubscribe(); await S.sb.rpc('remove_push_subscription', { p_endpoint: ep }); }
+      await loadMe(); flash('Push is off for this device.', 'ok');
+    } catch (e) { flash(e.message || String(e), 'err'); }
+    render();
+  },
+  async testNotify() {
+    const r = await run(() => S.sb.rpc('request_test_notification'));
+    if (!r) return;
+    flash(r.data.push || r.data.email ? 'Test sent. It should arrive within a minute.' : 'Nothing to send to yet. Turn on push for this device, or tick the email box and save.', r.data.push || r.data.email ? 'ok' : 'err');
+  },
+  async remindNow() {
+    const r = await run(() => S.sb.rpc('run_reminders_now')); if (!r) return;
+    flash(r.data.queued ? `${r.data.queued} reminder(s) sent.` : 'Checked. Nobody is due a reminder right now.', 'ok'); setTimeout(render, 2500);
+  },
+  nudgeLater() { localStorage.setItem('pushNudge', '1'); render(); },
   async dismissNotice(el) { await run(() => S.sb.from('app_notices').update({ dismissed: true }).eq('id', el.dataset.id)); render(); },
   addMult() { const g = $('#multgrid'); const n = g.children.length + 1; const last = g.lastElementChild?.querySelector('input')?.value || '1.0'; g.insertAdjacentHTML('beforeend', multCell(n, last)); $('#multcount').textContent = n + ' rows'; },
   delMult() { const g = $('#multgrid'); if (g.children.length <= 1) return; g.lastElementChild.remove(); $('#multcount').textContent = g.children.length + ' rows'; },
@@ -1198,8 +1275,13 @@ const forms = {
   },
   async profile(f) {
     const d = new FormData(f);
-    const r = await run(() => S.sb.from('profiles').update({ display_name: d.get('name').trim(), timezone: d.get('tz'), notify_email: d.has('email'), notify_push: d.has('push') }).eq('user_id', S.me.user_id), 'Saved.');
+    const r = await run(() => S.sb.from('profiles').update({ display_name: d.get('name').trim(), timezone: d.get('tz'), notify_email: d.has('email') }).eq('user_id', S.me.user_id), 'Saved.');
     if (r) await loadMe(); render();
+  },
+  async alerts(f) {
+    const d = new FormData(f), hours = [72, 48, 24, 12, 6, 3, 2, 1].filter(h => d.has('h' + h));
+    const r = await run(() => S.sb.rpc('set_notify_settings', { p_hours: hours, p_app_url: d.get('url') }), 'Saved.');
+    if (r) render();
   },
   async invite(f) {
     const d = new FormData(f);
