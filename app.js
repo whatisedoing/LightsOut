@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.3.0
+/* F1 Fantasy League - app v0.4.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -63,14 +63,32 @@ const icons = {
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'
 };
 const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[k]}</svg>`;
-function flash(text, kind = 'ok') { S.flash = { text, kind }; }
-function flashHtml() { if (!S.flash) return ''; const f = S.flash; S.flash = null; return `<div class="msg ${f.kind}" role="status">${esc(f.text)}</div>`; }
+/* Messages ("Picks saved.") float over everything, from anywhere on the page. */
+function hideToast() { const el = $('#toast'); if (!el) return; try { el.hidePopover(); } catch (e) {} el.style.display = ''; }
+function flash(text, kind = 'ok') {
+  let el = $('#toast');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'toast'; el.setAttribute('popover', 'manual'); el.setAttribute('role', 'status');
+    el.addEventListener('click', hideToast);
+  }
+  const host = $('#dlg').open ? $('#dlg') : document.body;       // inside an open dialog it must live in the dialog to stay visible
+  if (el.parentNode !== host) host.appendChild(el);
+  el.className = 'toast ' + kind; el.textContent = text;
+  try { if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); } catch (e) { el.style.display = 'block'; }
+  clearTimeout(flash.t); flash.t = setTimeout(hideToast, kind === 'err' ? 7000 : 3200);
+}
+const flashHtml = () => '';
+const dn = d => d ? (d.nickname || d.name || '?') : '?';          // a driver's display name (nickname wins)
 async function run(fn, okText) {            // run a database call, show the result as a message
   try { const r = await fn(); if (r && r.error) throw r.error; if (okText) flash(okText, 'ok'); return r; }
   catch (e) { flash(e.message || String(e), 'err'); return null; }
 }
 function dialog(html) { const d = $('#dlg'); d.innerHTML = html; if (!d.open) d.showModal(); return d; }
-function closeDialog() { const d = $('#dlg'); if (d.open) d.close(); }
+function closeDialog() {
+  const d = $('#dlg'), t = $('#toast'); const showing = !!t && t.matches && (() => { try { return t.matches(':popover-open'); } catch (e) { return false; } })();
+  if (d.open) d.close();
+  if (t && t.parentNode === d) { document.body.appendChild(t); if (showing) { try { t.showPopover(); } catch (e) {} } }
+}
 
 /* ---------- boot ---------- */
 async function boot() {
@@ -94,7 +112,7 @@ async function boot() {
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
   S.tab = ['home', 'picks', 'race', 'money', 'admin', 'profile'].includes(h[0]) ? h[0] : 'home';
-  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'results'].includes(h[1])) S.adminTab = h[1];
+  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results'].includes(h[1])) S.adminTab = h[1];
 }
 function tick() { document.querySelectorAll('[data-deadline]').forEach(el => el.textContent = countdown(el.dataset.deadline)); }
 
@@ -117,6 +135,8 @@ async function loadRaces() {
   const { data, error } = await S.sb.from('races').select('*').eq('season_id', S.season.id).order('round');
   if (error) throw error;
   S.races = data || [];
+  const oc = await S.sb.from('season_owners').select('owner_id', { count: 'exact', head: true }).eq('season_id', S.season.id);
+  S.ownerCount = oc.count || 0;
 }
 
 /* ---------- render ---------- */
@@ -129,6 +149,7 @@ async function render() {
     if (!S.me) { app.innerHTML = `<div class="center"><div class="msg err">Your profile was not found. Sign out and back in.</div><button class="btn" data-act="signout">Sign out</button></div>`; return; }
     if (!S.me.approved) return pendingView(app);
     if (!S.season && !S.seasonsLoaded) { await loadSeason(); S.seasonsLoaded = true; }
+    if (!(S.tab === 'admin' && S.adminTab === 'picks')) S.apUnlocked = false;
     let body = '';
     if (S.tab === 'home') body = await homeView();
     else if (S.tab === 'admin') body = anyAdmin() ? await adminView() : soon('Admin');
@@ -139,12 +160,15 @@ async function render() {
     const tabs = [['home', 'Standings'], ['picks', 'Picks'], ['race', 'Race'], ['money', 'Money']];
     if (anyAdmin()) tabs.push(['admin', 'Admin']);
     app.innerHTML = `
-      <div class="top"><div class="brand"><span class="bar"></span>F1 Fantasy League${S.season ? ' · ' + S.season.year : ''}</div>
+      <div class="top"><div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <button class="iconbtn" data-act="menu" aria-label="Menu and seasons"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+          <div class="brand"><span class="bar"></span>F1 League</div>
+          ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
         <div style="display:flex;align-items:center;gap:2px"><span class="ver">v${VERSION}</span>
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">${icons.gear}</svg></a></div></div>
-      <main>${flashHtml()}${body}</main>
+      <main>${body}</main>
       <nav class="tabs" aria-label="Main">${tabs.map(([k, l]) => `<a href="#/${k}" class="${S.tab === k ? 'on' : ''}">${svg(k)}${l}</a>`).join('')}</nav>`;
-    tick();
+    tick(); initSortables();
   } catch (e) {
     app.innerHTML = `<div class="center"><div class="msg err">${esc(e.message || e)}</div><button class="btn" data-act="reload">Try again</button></div>`;
   }
@@ -211,6 +235,7 @@ async function homeView() {
         ${next.pick_deadline ? `<span class="pill" data-deadline="${esc(next.pick_deadline)}"></span>` : ''}</div>
       <a class="btn" href="#/picks">${open ? 'Edit your picks' : 'Picks open when the sheet is published'}</a></div>`;
   } else card = `<div class="card plain"><div class="h2">${S.races.length ? 'Season complete' : 'No races yet'}</div><div class="muted">${S.races.length ? 'All races are finished.' : 'The schedule has not been added yet.'}</div></div>`;
+  buildChart(tot.data || [], rp.data);
   const rows = (tot.data || []).map((t, i) => {
     const you = t.owner_id === S.me.user_id; const g = gains[t.owner_id] ?? 0;
     const col = lastRound === 0 ? '' : (best !== null && g === best && g > 0) ? 'var(--purple)' : g > avg ? 'var(--green)' : 'var(--mute)';
@@ -220,26 +245,72 @@ async function homeView() {
   }).join('');
   return `${card}
     <div class="sect"><span class="h2">Season standings</span><span class="mono small muted">${lastRound ? 'AFTER R' + lastRound : 'NO RACES YET'} · $ EARNED</span></div>
-    <div class="list">${rows || '<div class="muted" style="padding:12px 4px">No owners in this season yet.</div>'}</div>`;
+    <div class="list">${rows || '<div class="muted" style="padding:12px 4px">No owners in this season yet.</div>'}</div>
+    ${S.chart && S.chart.rounds.length ? `<div class="sect"><span class="h2">Race by race</span><span class="mono small muted">CUMULATIVE $ · BY RACE #</span></div>
+      <div class="card plain" style="padding:12px 10px 12px"><div id="chartbox">${chartHtml()}</div></div>` : ''}`;
 }
 
+/* ---------- standings chart (cumulative winnings per owner after each race) ---------- */
+const CHART_COLORS = ['#E3BE55', '#5CC98E', '#B38DE3', '#5AA9E6', '#E0705F', '#4DD0C8', '#E58FB5', '#A3C95B', '#F0A04B', '#8F9BE8', '#C9A27A', '#7FD1F0', '#D96B8E', '#86B9A0', '#D4D46A', '#B0B7C3'];
+function buildChart(totals, racePts) {
+  const rounds = [...new Set(racePts.map(r => r.round))].sort((a, b) => a - b);
+  const byOwner = {}; racePts.forEach(r => { (byOwner[r.owner_id] ||= {})[r.round] = Number(r.payout); });
+  const alpha = [...totals].sort((a, b) => a.display_name.localeCompare(b.display_name));
+  const colorOf = Object.fromEntries(alpha.map((t, i) => [t.owner_id, CHART_COLORS[i % CHART_COLORS.length]]));
+  const series = totals.map(t => { let run = 0; return { id: t.owner_id, name: t.display_name, color: colorOf[t.owner_id], you: t.owner_id === S.me.user_id, vals: rounds.map(rd => (run += (byOwner[t.owner_id]?.[rd] || 0))) }; });
+  S.chart = { rounds, series, hi: S.chart?.hi && series.find(x => x.id === S.chart.hi) ? S.chart.hi : null };
+}
+function chartHtml() {
+  const c = S.chart; if (!c || !c.rounds.length) return '';
+  const W = 360, H = 250, L = 38, R = 12, T = 12, B = 24, n = c.rounds.length;
+  const maxV = Math.max(1, ...c.series.flatMap(x => x.vals));
+  const step = maxV <= 60 ? 10 : maxV <= 150 ? 25 : maxV <= 320 ? 50 : 100;
+  const top = Math.ceil(maxV / step) * step;
+  const X = i => n === 1 ? (L + (W - L - R) / 2) : L + (W - L - R) * i / (n - 1);
+  const Y = v => T + (H - T - B) * (1 - v / top);
+  let grid = '';
+  for (let v = 0; v <= top; v += step) grid += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#2E3238" stroke-width="1"/><text x="${L - 6}" y="${Y(v) + 3}" text-anchor="end">$${v}</text>`;
+  const every = n > 16 ? 3 : n > 9 ? 2 : 1;
+  let xl = ''; c.rounds.forEach((rd, i) => { if (i % every === 0 || i === n - 1) xl += `<text x="${X(i)}" y="${H - 8}" text-anchor="middle">${rd}</text>`; });
+  const draw = x => {
+    const dim = c.hi && c.hi !== x.id, w = c.hi === x.id ? 3.4 : x.you ? 3 : 1.8;
+    const pts = x.vals.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
+    return `<g opacity="${dim ? 0.14 : 1}"><polyline points="${pts}" fill="none" stroke="${x.color}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${X(n - 1)}" cy="${Y(x.vals[n - 1])}" r="${c.hi === x.id || x.you ? 4 : 2.8}" fill="${x.color}"/></g>`;
+  };
+  const order = [...c.series].sort((a, b) => (a.id === c.hi) - (b.id === c.hi) || (a.you - b.you));
+  const chips = c.series.map(x => `<button class="chip${c.hi === x.id ? ' on' : ''}${c.hi && c.hi !== x.id ? ' dim' : ''}" style="--c:${x.color}" data-act="chartHi" data-id="${x.id}"><i></i>${esc(x.name)}${x.you ? ' ★' : ''}</button>`).join('');
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cumulative winnings per owner after each race">${grid}${xl}
+${order.map(draw).join('')}</svg>
+    <div class="chips" style="padding:6px 4px 0">${chips}</div><div class="small muted" style="padding:6px 4px 0">Tap a name to highlight that line.</div>`;
+}
+
+
 /* ---------- profile ---------- */
-function allTimezones() {
-  const base = ['America/Winnipeg', 'America/Toronto', 'America/Edmonton', 'America/Vancouver', 'America/Halifax', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Europe/London', 'UTC'];
-  const all = (Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : []);
-  return [...new Set([...base, ...all])];
+const TZ_LIST = ['Pacific/Honolulu', 'America/Anchorage', 'America/Vancouver', 'America/Los_Angeles', 'America/Edmonton', 'America/Denver', 'America/Phoenix', 'America/Winnipeg',
+  'America/Chicago', 'America/Mexico_City', 'America/Toronto', 'America/New_York', 'America/Halifax', 'America/St_Johns', 'America/Sao_Paulo', 'Atlantic/Reykjavik', 'UTC', 'Europe/London',
+  'Europe/Dublin', 'Europe/Lisbon', 'Europe/Paris', 'Europe/Berlin', 'Europe/Rome', 'Europe/Madrid', 'Europe/Amsterdam', 'Europe/Athens', 'Europe/Helsinki', 'Europe/Istanbul', 'Europe/Moscow',
+  'Asia/Dubai', 'Asia/Karachi', 'Asia/Kolkata', 'Asia/Bangkok', 'Asia/Singapore', 'Asia/Hong_Kong', 'Asia/Shanghai', 'Asia/Tokyo', 'Asia/Seoul', 'Australia/Perth', 'Australia/Sydney', 'Pacific/Auckland'];
+function tzLabel(tz, at = new Date()) {                          // e.g. "UTC−06:00 · CST · Winnipeg"
+  const off = Math.round(tzOffsetMs(at, tz) / 60000), a = Math.abs(off);
+  let abbr = ''; try { abbr = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(at).find(p => p.type === 'timeZoneName')?.value || ''; } catch (e) {}
+  return `UTC${off < 0 ? '−' : '+'}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')} · ${abbr} · ${tz.split('/').pop().replace(/_/g, ' ')}`;
+}
+function tzOptions(selected) {
+  const now = new Date(); const ok = [];
+  for (const z of new Set([...TZ_LIST, selected].filter(Boolean))) { try { ok.push({ z, off: tzOffsetMs(now, z) }); } catch (e) {} }
+  ok.sort((a, b) => a.off - b.off || a.z.localeCompare(b.z));
+  return ok.map(({ z }) => `<option value="${esc(z)}" ${z === selected ? 'selected' : ''}>${esc(tzLabel(z, now))}</option>`).join('');
 }
 function profileView() {
   const m = S.me;
-  const seasonSel = S.seasons.length > 1 ? `<div class="field"><label for="p-season">Season shown</label><select class="inp" id="p-season" data-change="season">${S.seasons.map(s => `<option value="${s.id}" ${s.id === S.season?.id ? 'selected' : ''}>${s.year}</option>`).join('')}</select></div>` : '';
   return `<div class="card plain"><div class="h2">Your profile</div>
     <form data-form="profile" style="display:flex;flex-direction:column;gap:12px">
       <div class="field"><label for="p-name">Display name</label><input class="inp" id="p-name" name="name" value="${esc(m.display_name)}" required></div>
-      <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${allTimezones().map(z => `<option ${z === m.timezone ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></div>
+      <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${tzOptions(m.timezone)}</select></div>
       <label class="check"><input type="checkbox" name="email" ${m.notify_email ? 'checked' : ''}> Email me pick reminders</label>
       <label class="check"><input type="checkbox" name="push" ${m.notify_push ? 'checked' : ''}> Push reminders on this device <span class="muted small">(switched on in a later build)</span></label>
       <button class="btn" type="submit">Save</button></form></div>
-    ${seasonSel ? `<div class="card plain">${seasonSel}</div>` : ''}
     <div class="card plain"><div class="muted small">Signed in as ${esc(S.session.user.email)}</div>
       <button class="btn ghost" data-act="signout">Sign out</button><div class="ver">App version v${VERSION}</div></div>`;
 }
@@ -247,8 +318,8 @@ function profileView() {
 /* ---------- admin ---------- */
 async function adminView() {
   const t = S.adminTab;
-  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Sheets'], ['results', 'Results']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
-  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'results' ? await resultsAdmin() : await scheduleAdmin();
+  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : await scheduleAdmin();
   return seg + body;
 }
 
@@ -302,26 +373,34 @@ async function seasonAdmin() {
   const pot = pc.data;
   const potTxt = !pot ? 'No races yet' : pot.ok ? `Pots add up to 100% across ${pot.races} races ✓` : `Pots total ${Number(pot.total_pct).toFixed(4)}% across ${pot.races} races`;
   const mins = (() => { const v = String(s.pick_deadline_before_fp1 || '00:00:00'); const m = v.match(/(\d+):(\d+)/); return m ? (+m[1]) * 60 + (+m[2]) : 0; })();
+  const pod = [0, 1, 2].map(i => (s.podium_prizes || [])[i] ?? '');
+  const mults = (s.multipliers && s.multipliers.length) ? s.multipliers : [];
+  await loadRaces();
+  const unplayed = S.races.filter(r => ['scheduled', 'open', 'locked', 'results_pending'].includes(r.status));
   return `<div class="card plain"><div class="h2">${s.year} season settings</div>
-    <form data-form="season" style="display:flex;flex-direction:column;gap:12px">
-      <div class="grid2"><div class="field"><label for="s-buy">Buy-in per owner ($)</label><input class="inp" id="s-buy" name="buy_in" type="number" step="0.01" value="${s.buy_in}"></div>
-        <div class="field"><label for="s-pk">Picks per owner</label><input class="inp" id="s-pk" name="picks" type="number" min="1" max="10" value="${s.picks_per_owner}"></div></div>
-      <div class="field"><label for="s-pod">Podium prizes, 1st / 2nd / 3rd ($, comma separated)</label><input class="inp" id="s-pod" name="podium" value="${(s.podium_prizes || []).join(', ')}"></div>
-      <div class="grid2"><div class="field"><label for="s-min">Race pot min (% of purse)</label><input class="inp" id="s-min" name="pmin" type="number" step="0.01" value="${s.pot_min_pct}"></div>
-        <div class="field"><label for="s-max">Race pot max (%)</label><input class="inp" id="s-max" name="pmax" type="number" step="0.01" value="${s.pot_max_pct}"></div></div>
-      <div class="field"><label for="s-step">Pot rounding</label><select class="inp" id="s-step" name="pstep">${[['1', 'Whole percents'], ['0.5', 'Halves (0.5)'], ['0.25', 'Quarters (0.25)'], ['0.01', 'Any decimal (0.01)']].map(([v, l]) => `<option value="${v}" ${Number(s.pot_step) === Number(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div class="field"><label for="s-mult">Multipliers by sheet row (row 1 first, one per driver)</label><textarea class="inp" id="s-mult" name="mult">${(s.multipliers || []).join(' ')}</textarea></div>
-      <div class="field"><label for="s-tz">Season time zone (used for deadlines)</label><select class="inp" id="s-tz" name="tz">${allTimezones().map(z => `<option ${z === s.timezone ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></div>
-      <div class="field"><label for="s-fp">If a race has no deadline, lock picks this many minutes before First Practice</label><input class="inp" id="s-fp" name="fpmin" type="number" min="0" value="${mins}"></div>
+    <form data-form="season" style="display:flex;flex-direction:column;gap:14px">
+      <div class="frow"><div class="field"><label for="s-buy">Buy-in ($)</label><input class="inp s4" id="s-buy" name="buy_in" type="number" step="0.01" inputmode="decimal" value="${s.buy_in}"></div>
+        <div class="field"><label for="s-pk">Picks each</label><input class="inp s2" id="s-pk" name="picks" type="number" min="1" max="10" inputmode="numeric" value="${s.picks_per_owner}"></div></div>
+      <div class="field"><span class="lbl">Podium prizes ($)</span><div class="frow">${['1st', '2nd', '3rd'].map((l, i) => `<div class="field"><label for="s-pod${i}">${l}</label><input class="inp s3" id="s-pod${i}" name="pod${i}" type="number" step="0.01" inputmode="decimal" value="${pod[i]}"></div>`).join('')}</div></div>
+      <div class="field"><span class="lbl">Race pot size (% of the purse)</span><div class="frow"><div class="field"><label for="s-min">Min</label><input class="inp s3" id="s-min" name="pmin" type="number" step="0.01" inputmode="decimal" value="${s.pot_min_pct}"></div>
+        <div class="field"><label for="s-max">Max</label><input class="inp s3" id="s-max" name="pmax" type="number" step="0.01" inputmode="decimal" value="${s.pot_max_pct}"></div>
+        <div class="field"><label for="s-step">Rounding</label><select class="inp s4" id="s-step" name="pstep">${[['1', 'Whole %'], ['0.5', '0.5 %'], ['0.25', '0.25 %'], ['0.01', '0.01 %']].map(([v, l]) => `<option value="${v}" ${Number(s.pot_step) === Number(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div></div>
+      <div class="field"><div class="split" style="align-items:center"><span class="lbl">Multipliers by row (row 1 = top of the sheet)</span><span class="mono small muted" id="multcount">${mults.length} rows</span></div>
+        <div class="mgrid" id="multgrid">${mults.map((m, i) => multCell(i + 1, m)).join('')}</div>
+        <div class="rowbtns"><button type="button" class="btn small ghost" data-act="addMult">+ Add row</button><button type="button" class="btn small ghost" data-act="delMult">− Remove last</button></div></div>
+      <div class="field"><label for="s-tz">Season time zone (used for deadlines)</label><select class="inp" id="s-tz" name="tz">${tzOptions(s.timezone)}</select></div>
+      <div class="field"><label for="s-fp">Default lock: minutes before FP1</label><div class="frow" style="align-items:center"><input class="inp s3" id="s-fp" name="fpmin" type="number" min="0" inputmode="numeric" value="${mins}"><span class="small muted">used only if a race has no deadline of its own</span></div></div>
       <label class="check"><input type="checkbox" name="rev_sheets" ${s.review_sheets ? 'checked' : ''}> Admin reviews each selection sheet before it goes live</label>
       <label class="check"><input type="checkbox" name="rev_results" ${s.review_results ? 'checked' : ''}> Admin reviews results before they count</label>
-      <label class="check"><input type="checkbox" name="redis" ${s.redistribute_unscored_pot ? 'checked' : ''}> Move the pot of a race nobody scored in to the remaining races</label>
       <button class="btn" type="submit">Save settings</button></form></div>
     <div class="card plain"><div class="h2">Race pots</div><div class="muted small">${esc(potTxt)}</div>
       <div class="muted small">Pots are shared out at random between the min and max, then add up to exactly 100%. Only races that haven't started are changed.</div>
       <button class="btn ghost" data-act="genPots">${pot ? 'Re-roll the race pots' : 'Generate the race pots'}</button></div>
-    ${create}`;
+    ${create}
+    ${unplayed.length ? `<div class="card plain"><div class="h2">Cancel the season</div><div class="muted small">Stops every race that hasn't been finalized. You'll be asked what happens to the money in those pots.</div>
+      <button class="btn danger" data-act="cancelSeason">Cancel ${s.year} season…</button></div>` : ''}`;
 }
+const multCell = (n, v) => `<label class="mcell"><span>${n}</span><input class="inp" name="m" type="number" step="0.1" min="0" inputmode="decimal" value="${v}" aria-label="Multiplier for row ${n}"></label>`;
 
 async function scheduleAdmin() {
   if (!can('schedule')) return '<div class="card plain muted">You do not have the Schedule privilege.</div>';
@@ -334,9 +413,10 @@ async function scheduleAdmin() {
       <div style="text-align:right"><span class="pill ${r.status === 'final' ? 'green' : r.status === 'cancelled' ? 'red' : 'grey'}">${esc(r.status.replace('_', ' ').toUpperCase())}</span>
       <div class="mono small muted" style="margin-top:4px">${Number(r.pot_pct).toFixed(2)}%</div></div></div>
       <div class="rowbtns"><button class="btn small ghost" data-act="editRace" data-id="${r.id}">Edit</button>
+      ${!['final', 'cancelled'].includes(r.status) ? `<button class="btn small danger" data-act="cancelRace" data-id="${r.id}">Cancel race</button>` : ''}
       ${r.status !== 'final' ? `<button class="btn small danger" data-act="delRace" data-id="${r.id}">Delete</button>` : ''}</div></div>`).join('');
   return `<div class="card plain"><div class="h2">Load the ${s.year} calendar</div>
-      <div class="muted small">Pulls the race dates and First Practice times from the public Jolpica F1 database. Races you already have are left alone. The pick deadline is set to the evening before First Practice, in ${esc(tz)}.</div>
+      <div class="muted small">Pulls the race dates and Free Practice 1 (FP1) times from the public Jolpica F1 database. Races you already have are left alone. The pick deadline is set to the evening before FP1, in ${esc(tz)}.</div>
       <form data-form="import" style="display:flex;gap:10px;align-items:flex-end">
         <div class="field" style="flex:1"><label for="im-t">Deadline time</label><input class="inp" id="im-t" name="t" type="time" value="21:30"></div>
         <button class="btn" type="submit">Load calendar</button></form></div>
@@ -344,7 +424,7 @@ async function scheduleAdmin() {
       <form data-form="addrace" style="display:flex;flex-direction:column;gap:10px">
         <div class="grid2"><div class="field"><label for="ar-r">Round</label><input class="inp" id="ar-r" name="round" type="number" min="1" value="${(S.races.at(-1)?.round || 0) + 1}" required></div>
           <div class="field"><label for="ar-n">Name</label><input class="inp" id="ar-n" name="name" placeholder="Abu Dhabi" required></div></div>
-        <div class="field"><label for="ar-f">First Practice starts (${esc(tz)})</label><input class="inp" id="ar-f" name="fp1" type="datetime-local"></div>
+        <div class="field"><label for="ar-f">Free Practice 1 (FP1) starts (${esc(tz)})</label><input class="inp" id="ar-f" name="fp1" type="datetime-local"></div>
         <div class="field"><label for="ar-s">Race starts (${esc(tz)})</label><input class="inp" id="ar-s" name="race" type="datetime-local"></div>
         <button class="btn ghost" type="submit">Add race</button></form></div>
     <div class="sect"><span class="h2">Races (${S.races.length})</span><span class="small muted">times shown in ${esc(viewTz())}</span></div>
@@ -359,61 +439,77 @@ const tbar = t => `<span style="display:block;width:3px;height:26px;border-radiu
 const fmtPts = n => (Math.round(Number(n) * 100) / 100).toString();
 
 /* ---------- picks (owners) ---------- */
+const raceEnded = r => ['final', 'results_pending'].includes(r.status);
 async function loadSheet(race) {
-  const [rows, fs, sc, mine, season] = await Promise.all([
-    S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id,drivers(code,name,team)').eq('race_id', race.id).order('row_rank'),
+  const prior = S.races.filter(r => r.season_id === race.season_id && r.round < race.round && r.status === 'final').map(r => r.id);
+  const ids = raceEnded(race) ? [...prior, race.id] : prior;
+  const [rows, fs, mine, sc] = await Promise.all([
+    S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id,drivers(code,name,nickname,team)').eq('race_id', race.id).order('row_rank'),
     S.sb.from('fia_standings').select('after_round,driver_id,points').eq('season_id', race.season_id).lt('after_round', race.round).order('after_round', { ascending: false }),
-    S.sb.from('season_scoring').select('*').eq('season_id', race.season_id).eq('session_type', 'race').maybeSingle(),
     S.sb.from('picks').select('row_rank').eq('race_id', race.id).eq('owner_id', S.me.user_id),
-    Promise.resolve(S.season)
+    ids.length ? S.sb.from('v_session_scores').select('race_id,driver_id,driver_points').eq('session_type', 'race').in('race_id', ids) : Promise.resolve({ data: [] })
   ]);
-  for (const r of [rows, fs, sc, mine]) if (r.error) throw r.error;
+  for (const r of [rows, fs, mine, sc]) if (r.error) throw r.error;
   const latest = fs.data.length ? fs.data[0].after_round : null;
   const pts = {}; fs.data.filter(x => x.after_round === latest).forEach(x => pts[x.driver_id] = Number(x.points));
-  return { raceId: race.id, rows: rows.data.map(r => ({ ...r, fia: pts[r.driver_id] ?? 0 })), p1: Number((sc.data?.points_table || [12])[0]), mine: mine.data.map(x => x.row_rank).sort((a, b) => a - b) };
+  const season = {}, here = {};
+  sc.data.forEach(x => { const v = Number(x.driver_points || 0); if (x.race_id === race.id) here[x.driver_id] = v; else season[x.driver_id] = (season[x.driver_id] || 0) + v; });
+  return { raceId: race.id, ended: raceEnded(race), rows: rows.data.map(r => ({ ...r, fia: pts[r.driver_id] ?? 0, season: season[r.driver_id] || 0, here: here[r.driver_id] || 0 })), mine: mine.data.map(x => x.row_rank).sort((a, b) => a - b) };
 }
+const racePurse = (s, r) => (S.ownerCount * Number(s.buy_in) - (s.podium_prizes || []).reduce((a, b) => a + Number(b), 0)) * Number(r.pot_pct) / 100;
 async function picksView() {
   const s = S.season;
   if (!s) return soon('Your picks');
   await loadRaces();
-  const race = S.races.find(r => r.status === 'open' && r.sheet_published) || S.races.find(r => !['final', 'cancelled'].includes(r.status));
-  if (!race) return `<div class="card plain"><div class="h2">Your picks</div><div class="muted">There is no race to pick for right now.</div></div>`;
-  if (!race.sheet_published) return `<div class="card plain"><div class="h2">${esc(shortName(race.name))} · R${race.round}</div><div class="muted">The selection sheet isn't published yet. You'll see it here as soon as it is${race.pick_deadline ? ' (picks lock ' + esc(fmt(race.pick_deadline)) + ')' : ''}.</div></div>`;
+  const list = S.races.filter(r => r.status !== 'cancelled');
+  if (!list.length) return `<div class="card plain"><div class="h2">Your picks</div><div class="muted">There is no race to pick for right now.</div></div>`;
+  const current = list.find(r => r.status === 'open' && r.sheet_published) || list.find(r => !['final', 'cancelled'].includes(r.status)) || list.at(-1);
+  if (!list.find(r => r.id === S.pickRaceId)) S.pickRaceId = current.id;
+  const race = list.find(r => r.id === S.pickRaceId), idx = list.indexOf(race), isCur = race.id === current.id;
   const need = s.picks_per_owner;
-  if (!S.pc || S.pc.raceId !== race.id || S.pcStale) { S.pc = await loadSheet(race); S.sel = [...S.pc.mine]; S.pcStale = false; }
   const locked = !race.pick_deadline || new Date(race.pick_deadline) <= new Date() || race.status !== 'open';
+  const timePill = raceEnded(race) ? `<span class="pill ${race.status === 'final' ? 'green' : 'grey'}">${race.status === 'final' ? 'FINAL' : 'PROVISIONAL'}</span>`
+    : race.pick_deadline ? (locked ? '<span class="pill grey">LOCKED</span>' : `<span class="pill" data-deadline="${esc(race.pick_deadline)}"></span>`) : '';
+  const pursePill = Number(race.pot_pct) > 0 ? `<span class="pill purse">${money(racePurse(s, race))} purse</span>` : '';
+  const head = `<div class="split" style="align-items:flex-start;padding:4px 4px 0"><div style="min-width:0"><div class="eyebrow">Round ${race.round} of ${list.length}${isCur ? ' · current' : ''}</div><div class="big" style="font-size:30px;margin-top:4px">${esc(shortName(race.name))}</div></div>
+      <div class="pstack">${timePill}${pursePill}</div></div>
+    <div class="pager"><button class="iconbtn" data-act="pickNav" data-dir="-1" aria-label="Previous race" ${idx === 0 ? 'disabled' : ''}>‹</button>
+      ${isCur ? `<div class="mono small muted" style="text-align:center">${race.race_start ? esc(fmt(race.race_start, { weekday: 'short', month: 'short', day: 'numeric' })) : ''}</div>` : `<button class="btn small" data-act="pickCurrent">Back to current race</button>`}
+      <button class="iconbtn" data-act="pickNav" data-dir="1" aria-label="Next race" ${idx === list.length - 1 ? 'disabled' : ''}>›</button></div>`;
+  if (!race.sheet_published) return `${head}<div class="card plain"><div class="muted">The selection sheet isn't published yet. You'll see it here as soon as it is${race.pick_deadline ? ' (picks lock ' + esc(fmt(race.pick_deadline)) + ')' : ''}.</div></div>`;
+  if (!S.pc || S.pc.raceId !== race.id || S.pcStale) { S.pc = await loadSheet(race); S.sel = [...S.pc.mine]; S.pcStale = false; }
+  const sel = locked ? S.pc.mine : S.sel, ended = S.pc.ended;
   const byRank = Object.fromEntries(S.pc.rows.map(r => [r.row_rank, r]));
-  const head = `<div class="split" style="align-items:center;padding:4px 4px 0"><div><div class="eyebrow">Round ${race.round} · your picks</div><div class="big" style="font-size:30px;margin-top:4px">${esc(shortName(race.name))}</div></div>
-    ${race.pick_deadline ? (locked ? '<span class="pill grey">LOCKED</span>' : `<span class="pill" data-deadline="${esc(race.pick_deadline)}"></span>`) : ''}</div>`;
-  const colHead = `<div class="eyebrow" style="display:grid;grid-template-columns:30px 1fr 52px 56px;padding:0 12px">
-    <span>Row</span><span>Driver</span><span style="text-align:right">FIA pts</span><span style="text-align:right">1st pays</span></div>`;
+  const cols = ended ? '26px minmax(0,1fr) 34px 44px 40px 44px' : '26px minmax(0,1fr) 36px 48px 42px';
+  const colHead = `<div class="eyebrow" style="display:grid;grid-template-columns:${cols};column-gap:6px;padding:0 10px"><span>Row</span><span>Driver</span><span style="text-align:right">FIA</span><span style="text-align:right">Season</span><span style="text-align:right">×</span>${ended ? '<span style="text-align:right">Race</span>' : ''}</div>`;
   const rows = S.pc.rows.map((r, i) => {
-    const on = S.sel.includes(r.row_rank);
-    const tag = locked ? 'div' : 'button';
-    return `<${tag} ${locked ? '' : `type="button" data-act="togglePick" data-row="${r.row_rank}" aria-pressed="${on}"`} class="tr" style="width:100%;border:0;color:inherit;text-align:left;grid-template-columns:30px 1fr 52px 56px;min-height:46px;cursor:${locked ? 'default' : 'pointer'};background:${on ? 'var(--you)' : i % 2 ? 'var(--row2)' : 'var(--row)'};${on ? 'box-shadow:inset 0 0 0 1px var(--brick);' : ''}">
+    const on = sel.includes(r.row_rank), tag = locked ? 'div' : 'button';
+    return `<${tag} ${locked ? '' : `type="button" data-act="togglePick" data-row="${r.row_rank}" aria-pressed="${on}"`} class="pr${on ? ' sel' : ''}" style="grid-template-columns:${cols};cursor:${locked ? 'default' : 'pointer'};background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
       <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>
-      <span style="display:flex;align-items:center;gap:9px">${tbar(r.drivers?.team)}<span style="display:flex;flex-direction:column;gap:1px">
-        <span class="nm">${esc(r.drivers?.name || '?')}${on ? ' <span style="color:var(--brick)">✓</span>' : ''}</span>
-        <span class="mono" style="font-size:10px;color:${on ? 'var(--amber)' : 'var(--mute)'}">× ${Number(r.multiplier).toFixed(1)}</span></span></span>
-      <span class="num muted" style="font-size:12px">${fmtPts(r.fia)}</span>
-      <span class="num" style="font-weight:700;font-size:13px">${(Number(r.multiplier) * S.pc.p1).toFixed(1)}</span></${tag}>`;
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(r.drivers?.team)}<span class="nm" style="min-width:0">${esc(dn(r.drivers))}</span></span>
+      <span class="n muted">${fmtPts(r.fia)}</span><span class="n">${fmtPts(r.season)}</span>
+      <span class="n" style="font-weight:700;color:${on ? 'var(--amber)' : 'var(--text)'}">${Number(r.multiplier).toFixed(1)}</span>${ended ? `<span class="n" style="color:${r.here > 0 ? 'var(--green)' : 'var(--mute)'}">${fmtPts(r.here)}</span>` : ''}</${tag}>`;
   }).join('');
-  const names = S.sel.map(x => (byRank[x]?.drivers?.name || '').split(' ').slice(-1)[0]).join(' · ');
-  const footer = locked ? '' : `<div class="card" style="position:sticky;bottom:calc(64px + env(safe-area-inset-bottom));gap:10px;border-radius:16px">
-      <div class="split" style="align-items:center"><span class="small muted">${S.sel.length ? esc(names) : 'Tap ' + need + ' rows'}</span><span class="mono small" style="color:${S.sel.length === need ? 'var(--green)' : 'var(--mute)'}">${S.sel.length} / ${need}</span></div>
-      <button class="btn" data-act="savePicks" ${S.sel.length === need ? '' : 'disabled'}>${S.pc.mine.length ? 'Update picks' : 'Save picks'}</button></div>`;
+  const slots = Array.from({ length: need }, (_, i) => {
+    const r = byRank[S.sel[i]]; if (!r) return `<span class="slot empty">—</span>`;
+    return `<span class="slot"><i class="tb" style="background:${teamColor(r.drivers?.team)}"></i>${esc(r.drivers?.code || '?')}</span>`;
+  }).join('');
+  const footer = locked ? '' : `<div class="card dock"><div class="slots">${slots}</div>
+      <button class="btn" data-act="savePicks" ${S.sel.length === need ? '' : 'disabled'}>${S.pc.mine.length ? 'Update picks' : 'Save picks'} · ${S.sel.length} / ${need}</button></div>`;
   let everyone = '';
   if (locked) {
     const all = await S.sb.from('picks').select('owner_id,row_rank,profiles(display_name)').eq('race_id', race.id);
     if (!all.error && all.data.length) {
       const g = {}; all.data.forEach(p => { (g[p.owner_id] ||= { name: p.profiles?.display_name || '?', rows: [] }).rows.push(p.row_rank); });
-      everyone = `<div class="sect"><span class="h2">Everyone's picks</span></div><div class="list">${Object.entries(g).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, o], i) =>
-        `<div class="tr${id === S.me.user_id ? ' you' : ''}" style="grid-template-columns:1fr;padding:8px 12px;gap:2px"><span class="nm">${esc(o.name)}${id === S.me.user_id ? '<span class="tag">YOU</span>' : ''}</span>
-        <span class="small muted">${o.rows.sort((a, b) => a - b).map(r => esc(byRank[r]?.drivers?.name || '?') + ' (×' + Number(byRank[r]?.multiplier).toFixed(1) + ')').join(' · ')}</span></div>`).join('')}</div>`;
+      everyone = `<div class="sect"><span class="h2">Everyone's picks</span></div><div class="list">${Object.entries(g).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, o]) =>
+        `<div class="tr${id === S.me.user_id ? ' you' : ''}" style="grid-template-columns:1fr;padding:8px 12px;gap:2px"><span class="nm" style="white-space:normal">${esc(o.name)}${id === S.me.user_id ? '<span class="tag">YOU</span>' : ''}</span>
+        <span class="small muted">${o.rows.sort((a, b) => a - b).map(r => esc(dn(byRank[r]?.drivers)) + ' (×' + Number(byRank[r]?.multiplier).toFixed(1) + ')').join(' · ')}</span></div>`).join('')}</div>`;
     }
   }
-  return `${head}<div class="muted small" style="padding:0 4px">${locked ? 'Picks are locked.' : 'Pick ' + need + ' rows. Your pick is the row, so if a driver is swapped, you keep that row and its multiplier.' + (race.pick_deadline ? ' Locks ' + esc(fmt(race.pick_deadline)) + '.' : '')}</div>
-    <div class="list">${colHead}${rows}</div>${footer}${everyone}`;
+  const title = locked ? (raceEnded(race) ? 'Selection sheet and points' : 'Picks are locked') : `Pick ${need} Drivers`;
+  return `${head}<div class="h2" style="padding:6px 4px 0">${title}</div>
+    <div class="list">${colHead}${rows}</div>
+    <div class="small muted" style="padding:0 4px">FIA = championship points before this race. Season = fantasy points that driver has earned for the league (× multiplier) before this race. × = this race's multiplier.${ended ? ' Race = fantasy points earned in this race.' : ''}</div>${footer}${everyone}`;
 }
 
 /* ---------- admin: drivers & grid ---------- */
@@ -433,25 +529,35 @@ async function gridAdmin() {
     S.sb.from('fia_standings').select('after_round').eq('season_id', s.id)
   ]);
   for (const r of [dr, ent, fsr]) if (r.error) throw r.error;
-  const next = S.races.find(r => r.status === 'scheduled') || S.races[0];
-  const onGrid = new Set(ent.data.filter(e => next && e.race_id === next.id).map(e => e.driver_id));
+  S.driverCache = dr.data;
+  const withEntries = new Set(ent.data.map(e => e.race_id));
+  const ref = [...S.races].reverse().find(r => withEntries.has(r.id));
+  const onGrid = new Set(ent.data.filter(e => ref && e.race_id === ref.id).map(e => e.driver_id));
   const rounds = [...new Set(fsr.data.map(x => x.after_round))].sort((a, b) => a - b);
   const nMult = (s.multipliers || []).length;
-  const list = dr.data.map((d, i) => `<label class="tr" style="grid-template-columns:30px 1fr;min-height:44px;gap:8px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
-      <input type="checkbox" data-change="gridtoggle" value="${d.id}" ${onGrid.has(d.id) ? 'checked' : ''} style="width:22px;height:22px;accent-color:var(--brick)">
-      <span style="display:flex;align-items:center;gap:9px">${tbar(d.team)}<span><span class="nm">${esc(d.name)}</span> <span class="mono small muted">${esc(d.code || '')}</span><div class="small muted">${esc(d.team || 'team not set')}</div></span></span></label>`).join('');
+  const gridDrivers = dr.data.filter(d => onGrid.has(d.id));
+  const list = dr.data.map((d, i) => `<div class="tr" style="grid-template-columns:34px minmax(0,1fr) auto;min-height:48px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
+      <input type="checkbox" data-change="gridtoggle" value="${d.id}" ${onGrid.has(d.id) ? 'checked' : ''} aria-label="On the grid: ${esc(dn(d))}" style="width:22px;height:22px;accent-color:var(--brick)">
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(d.team)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d.code || '')}</span><div class="small muted">${esc(d.nickname ? d.name + ' · ' : '')}${esc(d.team || 'team not set')}</div></span></span>
+      <button class="btn small ghost" style="min-height:36px;padding:0 10px" data-act="editDriver" data-id="${d.id}">Edit</button></div>`).join('');
   return `<div class="card plain"><div class="h2">1 · Drivers</div>
-      <div class="muted small">Loads driver names, codes and teams from the F1 data service. For a new season that isn't published yet, it uses last season's list; you can then add or untick drivers.</div>
+      <div class="muted small">Loads driver names, codes and teams from the F1 data service. For a new season that isn't published yet, it uses last season's list; you can then add drivers by hand.</div>
       <form data-form="importdrivers" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="id-y">Take drivers from</label>
         <select class="inp" id="id-y" name="year">${[s.year, s.year - 1, s.year - 2].map(y => `<option value="${y}">${y} season</option>`).join('')}</select></div><button class="btn" type="submit">Load drivers</button></form>
       <details><summary class="small muted" style="min-height:44px;display:flex;align-items:center;cursor:pointer">Add one by hand</summary>
         <form data-form="adddriver" style="display:flex;flex-direction:column;gap:10px">
           <div class="grid2"><div class="field"><label for="ad-n">Name</label><input class="inp" id="ad-n" name="name" placeholder="Rafael Camara" required></div><div class="field"><label for="ad-c">3-letter code</label><input class="inp" id="ad-c" name="code" maxlength="3" placeholder="CAM" required></div></div>
           <div class="field"><label for="ad-t">Team</label><input class="inp" id="ad-t" name="team" placeholder="Mercedes"></div><button class="btn ghost" type="submit">Add driver</button></form></details></div>
-    <div class="card plain"><div class="h2">2 · Who is on the grid</div>
-      <div class="muted small">Tick the drivers on the ${s.year} grid. Each tick is saved straight away to every race that hasn't had its sheet built. You need exactly ${nMult} (one per multiplier).</div>
+    <div class="card plain"><div class="h2">2 · The ${s.year} grid</div>
+      <div class="muted small">Set this once, at the start of the season. Every race uses the previous race's grid until you change it here. Each tick is saved to every race that hasn't had its sheet built. Use <b>Edit</b> to give a driver a nickname the whole app will show. You need exactly ${nMult} ticked (one per multiplier).</div>
       <div id="gridcount" class="msg" role="status">${onGrid.size} ticked · ${nMult} needed ${onGrid.size === nMult ? '✓' : ''}</div>
       <div class="list">${list || '<div class="muted small" style="padding:6px">Load the drivers first.</div>'}</div></div>
+    <div class="card plain"><div class="h2">Replace a driver</div>
+      <div class="muted small">A driver is swapped mid-season? The replacement takes their place on every upcoming race that hasn't had its sheet published. If a sheet is already built, also use Multipliers → Swap a driver.</div>
+      ${gridDrivers.length ? `<form data-form="gridswap" style="display:flex;flex-direction:column;gap:10px"><div class="grid2">
+        <div class="field"><label for="gs-o">Leaving</label><select class="inp" id="gs-o" name="out">${gridDrivers.map(d => `<option value="${esc(d.code)}">${esc(dn(d))} (${esc(d.code)})</option>`).join('')}</select></div>
+        <div class="field"><label for="gs-i">Replacement</label><select class="inp" id="gs-i" name="inn">${dr.data.filter(d => !onGrid.has(d.id)).map(d => `<option value="${esc(d.code)}">${esc(dn(d))} (${esc(d.code)})</option>`).join('')}</select></div></div>
+        <button class="btn" type="submit">Replace driver</button></form>` : '<div class="muted small">Tick the grid first.</div>'}</div>
     <div class="card plain"><div class="h2">3 · FIA standings</div>
       <div class="muted small">The selection sheet is ordered by the FIA standings after the previous round. Round 0 is the starting order before the season (last season's final standings). Loaded so far: ${rounds.length ? 'after rounds ' + rounds.join(', ') : 'none'}.</div>
       <form data-form="importstandings" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="is-r">Standings after round</label>
@@ -464,13 +570,12 @@ function updateGridCount() {
 }
 async function gridToggle(el) {
   const targets = S.races.filter(r => r.status === 'scheduled').map(r => r.id);
-  if (!targets.length) { el.checked = !el.checked; flash('There are no upcoming races yet. Add the race calendar first (Races tab).', 'err'); return render(); }
-  const did = +el.value;
-  const { error } = el.checked
-    ? await S.sb.from('race_entries').upsert(targets.map(race_id => ({ race_id, driver_id: did })), { onConflict: 'race_id,driver_id' })
-    : await S.sb.from('race_entries').delete().in('race_id', targets).eq('driver_id', did);
-  if (error) { el.checked = !el.checked; flash(error.message, 'err'); return render(); }
+  if (!targets.length) { el.checked = !el.checked; flash('There are no upcoming races yet. Add the race calendar first (Races tab).', 'err'); return; }
+  const ids = [...document.querySelectorAll('input[data-change=gridtoggle]:checked')].map(x => +x.value);   // the whole grid as shown, saved to every upcoming race
   updateGridCount();
+  const del = await S.sb.from('race_entries').delete().in('race_id', targets);
+  if (del.error) { flash(del.error.message, 'err'); return render(); }
+  if (ids.length) { const ins = await S.sb.from('race_entries').insert(targets.flatMap(race_id => ids.map(driver_id => ({ race_id, driver_id })))); if (ins.error) { flash(ins.error.message, 'err'); return render(); } }
 }
 /* ---------- admin: selection sheets ---------- */
 async function sheetsAdmin() {
@@ -490,22 +595,65 @@ async function sheetsAdmin() {
     S.sb.from('race_entries').select('driver_id', { count: 'exact', head: true }).eq('race_id', sel.id)
   ]);
   const nEnt = ent.count || 0, nMult = (s.multipliers || []).length;
-  const table = sh.rows.map((r, i) => `<div class="tr" style="grid-template-columns:30px 1fr 56px 56px;min-height:40px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><span class="mono small muted">${r.row_rank}</span>
-      <span style="display:flex;align-items:center;gap:9px">${tbar(r.drivers?.team)}<span class="nm">${esc(r.drivers?.name)} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span></span>
-      <span class="num muted" style="font-size:12px">${fmtPts(r.fia)}</span><span class="num" style="font-size:12px">× ${Number(r.multiplier).toFixed(1)}</span></div>`).join('');
+  const mults = sh.rows.map(r => Number(r.multiplier));
+  const table = sh.rows.map((r, i) => `<div class="tr srt" data-id="${r.driver_id}" style="grid-template-columns:30px 22px minmax(0,1fr) 40px 44px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">${GRIP}<span class="mono small muted slotno">${r.row_rank}</span>
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(r.drivers?.team)}<span class="nm">${esc(dn(r.drivers))} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span></span>
+      <span class="num muted" style="font-size:12px">${fmtPts(r.fia)}</span><span class="num slotmult" style="font-size:12px">× ${Number(r.multiplier).toFixed(1)}</span></div>`).join('');
   return `<div class="card plain"><div class="field"><label for="sh-r">Race</label><select class="inp" id="sh-r" data-change="sheetrace">${open.map(r => `<option value="${r.id}" ${r.id === sel.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))}</option>`).join('')}</select></div>
       <div class="rowbtns"><span class="pill ${sel.sheet_published ? 'green' : 'grey'}">${sel.sheet_published ? 'PUBLISHED' : sh.rows.length ? 'DRAFT' : 'NO SHEET YET'}</span>
-        <span class="small muted">${nEnt} drivers on the grid · ${nMult} multipliers ${nEnt === nMult ? '✓' : '(these must match)'}</span></div>
-      ${nEnt === 0 ? '<div class="msg err">No drivers are on the grid for this race yet. Tick them under Admin → Grid first.</div>' : ''}</div>
-    <div class="card plain"><div class="h2">Build the sheet</div>
-      <div class="muted small">Orders drivers by the FIA standings after round ${sel.round - 1}, with the multipliers by row. To place a driver in a particular row, list them below, like <b>CAM:22, OCO:21</b>.</div>
+        <span class="small muted">${nEnt ? nEnt + ' drivers on the grid' : 'grid: last race\'s'} · ${nMult} multipliers</span></div></div>
+    <div class="card plain"><div class="h2">Assign multipliers</div>
+      <div class="muted small">Orders the drivers by the FIA standings after round ${sel.round - 1} and gives each row its multiplier. To place a driver in a particular row, list them below, like <b>CAM:22, OCO:21</b>. Afterwards you can drag drivers up or down to adjust.</div>
       <form data-form="gensheet" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="gs-p">Pin drivers to rows (optional)</label><input class="inp" id="gs-p" name="pins" placeholder="CAM:22"></div>
-        <button class="btn" type="submit">${sh.rows.length ? 'Rebuild sheet' : 'Build sheet'}</button></form></div>
-    ${sh.rows.length ? `<div class="sect"><span class="h2">Preview</span><span class="small muted">${sh.rows.length} rows</span></div><div class="list">${table}</div>
-      <div class="rowbtns">${sel.sheet_published ? '' : `<button class="btn" style="flex:1" data-act="publishSheet" data-id="${sel.id}">Publish to owners</button>`}</div>
+        <button class="btn" type="submit">Assign Multipliers</button></form></div>
+    ${sh.rows.length ? `<div class="sect"><span class="h2">Drag to adjust</span><span class="small muted">${sh.rows.length} rows · multipliers stay with their row</span></div>
+      <div class="list" id="sheetlist" data-sortable data-mults='${JSON.stringify(mults)}' data-dirty="savesheetorder">${table}</div>
+      <div class="rowbtns"><button class="btn" style="flex:1" id="savesheetorder" data-act="saveSheetOrder" disabled>Save new order</button>
+        ${sel.sheet_published ? '' : `<button class="btn ghost" style="flex:1" data-act="publishSheet" data-id="${sel.id}">Publish to owners</button>`}</div>
       <div class="card plain"><div class="h2">Swap a driver</div><div class="muted small">A late change keeps the owners' rows and multipliers.</div>
         <form data-form="swapdriver" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="sw-o">Out (code)</label><input class="inp" id="sw-o" name="out" maxlength="3" required></div>
           <div class="field" style="flex:1"><label for="sw-i">In (code)</label><input class="inp" id="sw-i" name="inn" maxlength="3" required></div><button class="btn" type="submit">Swap</button></form></div>` : ''}`;
+}
+
+function apDialog() {
+  const o = S.apOwner, c = S.apCache, need = S.season.picks_per_owner;
+  dialog(`<div style="display:flex;flex-direction:column;gap:10px"><div class="h2">${esc(o.name)} · picks</div>
+    <div class="muted small">Tap ${need} rows. Saving replaces this owner's picks for the race.</div>
+    <div class="list" style="max-height:52vh;overflow:auto">${c.rows.map((r, i) => { const on = o.sel.includes(r.row_rank);
+      return `<button type="button" class="pr${on ? ' sel' : ''}" data-act="apToggle" data-row="${r.row_rank}" style="grid-template-columns:26px 12px minmax(0,1fr) 42px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
+        <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>${tbar(r.drivers?.team).replace('height:26px', 'height:22px')}<span class="nm">${esc(dn(r.drivers))} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span>
+        <span class="n" style="font-weight:700">${Number(r.multiplier).toFixed(1)}</span></button>`; }).join('')}</div>
+    <div class="rowbtns"><button class="btn" data-act="apSave" ${o.sel.length === need ? '' : 'disabled'}>Save · ${o.sel.length} / ${need}</button><button class="btn ghost" data-act="closeDlg">Cancel</button></div></div>`);
+}
+/* ---------- admin: owners' picks (hidden until you ask to see them) ---------- */
+async function picksAdmin() {
+  if (!can('picks')) return '<div class="card plain muted">You do not have the "Edit owners\' picks" privilege.</div>';
+  const s = S.season; if (!s) return '<div class="card plain muted">Create a season first.</div>';
+  if (!S.apUnlocked) return `<div class="card plain"><div class="h2">Owners' picks</div>
+      <div class="muted small">Picks are hidden here on purpose, so nobody sees them by accident before the deadline. Only open this to fix a mistake, such as an owner who couldn't submit.</div>
+      <button class="btn" data-act="apReveal">Show picks…</button></div>`;
+  await loadRaces();
+  const list = S.races.filter(r => r.status !== 'cancelled' && r.sheet_published);
+  if (!list.length) return '<div class="card plain muted">No race has a published sheet yet.</div>';
+  if (!list.find(r => r.id === S.apRace)) S.apRace = (list.find(r => r.status === 'open') || list.find(r => r.status !== 'final') || list.at(-1)).id;
+  const race = list.find(r => r.id === S.apRace);
+  const [so, pk, sh] = await Promise.all([
+    S.sb.from('season_owners').select('owner_id,profiles(display_name)').eq('season_id', s.id),
+    S.sb.from('picks').select('owner_id,row_rank,source').eq('race_id', race.id),
+    S.sb.from('sheet_rows').select('row_rank,multiplier,drivers(code,name,nickname,team)').eq('race_id', race.id).order('row_rank')
+  ]);
+  for (const r of [so, pk, sh]) if (r.error) throw r.error;
+  const byRank = Object.fromEntries(sh.data.map(r => [r.row_rank, r]));
+  S.apCache = { raceId: race.id, rows: sh.data, picks: {} };
+  pk.data.forEach(p => (S.apCache.picks[p.owner_id] ||= []).push(p.row_rank));
+  const owners = [...so.data].sort((a, b) => (a.profiles?.display_name || '').localeCompare(b.profiles?.display_name || ''));
+  const items = owners.map((o, i) => { const rows = (S.apCache.picks[o.owner_id] || []).sort((a, b) => a - b);
+    return `<div class="item"><div class="head"><div style="min-width:0"><b>${esc(o.profiles?.display_name || '?')}</b>
+      <div class="small ${rows.length === s.picks_per_owner ? 'muted' : ''}" style="${rows.length === s.picks_per_owner ? '' : 'color:var(--amber)'}">${rows.length ? rows.map(r => esc(byRank[r]?.drivers?.code || '?') + ' (row ' + r + ')').join(' · ') : 'No picks'}</div></div>
+      <button class="btn small ghost" data-act="apEdit" data-owner="${o.owner_id}" data-name="${esc(o.profiles?.display_name || '')}">Edit</button></div></div>`; }).join('');
+  return `<div class="card plain"><div class="field"><label for="ap-r">Race</label><select class="inp" id="ap-r" data-change="aprace">${list.map(r => `<option value="${r.id}" ${r.id === race.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))}</option>`).join('')}</select></div>
+      <button class="btn small ghost" data-act="apHide">Hide picks again</button></div>
+    <div class="list">${items || '<div class="muted" style="padding:8px 4px">No owners in this season.</div>'}</div>`;
 }
 
 /* ---------- race breakdown (everyone) ---------- */
@@ -520,7 +668,7 @@ async function raceView() {
   const [sc, sr, dr, rp, ps, pk] = await Promise.all([
     S.sb.from('v_session_scores').select('driver_id,finish_position,status,effective_position,base_points,row_rank,multiplier,driver_points').eq('race_id', race.id).eq('session_type', 'race'),
     S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id').eq('race_id', race.id),
-    S.sb.from('drivers').select('id,code,name,team'),
+    S.sb.from('drivers').select('id,code,name,nickname,team'),
     S.sb.from('v_owner_race_points').select('owner_id,display_name,points,all_owner_points,race_pot,payout').eq('race_id', race.id),
     S.sb.from('v_owner_session_points').select('owner_id,n_scoring,bonus_points').eq('race_id', race.id).eq('session_type', 'race'),
     S.sb.from('picks').select('owner_id,row_rank').eq('race_id', race.id)
@@ -530,7 +678,7 @@ async function raceView() {
   const byRow = {}; sr.data.forEach(r => byRow[r.row_rank] = r);
   const scoreByDriver = Object.fromEntries(sc.data.map(x => [x.driver_id, x]));
   const rowInfo = rank => { const r = byRow[rank]; if (!r) return null; const sd = scoreByDriver[r.driver_id]; const d = drv[r.driver_id];
-    return { rank, name: d?.name || '?', team: d?.team, mult: Number(r.multiplier), pos: sd?.finish_position, status: sd?.status, base: Number(sd?.base_points || 0), pts: Number(sd?.driver_points || 0) }; };
+    return { rank, name: dn(d), team: d?.team, mult: Number(r.multiplier), pos: sd?.finish_position, status: sd?.status, base: Number(sd?.base_points || 0), pts: Number(sd?.driver_points || 0) }; };
   const bonus = Object.fromEntries(ps.data.map(x => [x.owner_id, Number(x.bonus_points)]));
   const picksBy = {}; pk.data.forEach(p => (picksBy[p.owner_id] ||= []).push(p.row_rank));
   const top = sc.data.filter(x => x.status === 'classified').sort((a, b) => a.finish_position - b.finish_position).slice(0, 6);
@@ -553,7 +701,7 @@ async function raceView() {
     ${race.status === 'results_pending' ? '<div class="msg">These results are provisional until the admin finalizes the race. Payouts can still change.</div>' : ''}
     ${mine ? `<div class="card" style="border-top-color:var(--amber)"><div class="split" style="align-items:center"><div><div class="eyebrow">Your race</div><div class="small muted">${Number(mine.points).toFixed(1)} points</div></div><div class="mono" style="font-size:26px;font-weight:700">${money(mine.payout)}</div></div></div>` : ''}
     <div class="card plain" style="padding:10px 12px;gap:6px"><div class="eyebrow">Top finishers</div><div style="display:flex;gap:12px;flex-wrap:wrap" class="mono small">${top.map(t => `<span style="display:inline-flex;align-items:center;gap:5px"><b>${t.finish_position}</b><i style="display:block;width:3px;height:12px;border-radius:2px;background:${teamColor(drv[t.driver_id]?.team)}"></i>${esc(drv[t.driver_id]?.code || '?')}</span>`).join('')}</div>
-      ${best && Number(best.driver_points) > 0 ? `<div class="small" style="color:var(--purple)">Best pick this race: ${esc(drv[best.driver_id]?.name)} · ${Number(best.driver_points).toFixed(1)} pts (row ${best.row_rank})</div>` : ''}</div>
+      ${best && Number(best.driver_points) > 0 ? `<div class="small" style="color:var(--purple)">Best pick this race: ${esc(dn(drv[best.driver_id]))} · ${Number(best.driver_points).toFixed(1)} pts (row ${best.row_rank})</div>` : ''}</div>
     <div class="sect"><span class="h2">Owners this race</span><span class="small muted">tap a row for details</span></div>
     <div class="list">${list || '<div class="muted" style="padding:8px 4px">No picks were made for this race.</div>'}</div>`;
 }
@@ -571,16 +719,16 @@ async function resultsAdmin() {
   }
   const race = list.find(r => r.id === S.resRace);
   const [res, ent] = await Promise.all([
-    S.sb.from('results').select('driver_id,finish_position,status,raw_position_text,raw_status,needs_review,drivers(code,name,team)').eq('race_id', race.id).eq('session_type', 'race').order('finish_position'),
+    S.sb.from('results').select('driver_id,finish_position,status,raw_position_text,raw_status,needs_review,drivers(code,name,nickname,team)').eq('race_id', race.id).eq('session_type', 'race').order('finish_position').order('driver_id'),
     S.sb.from('race_entries').select('driver_id', { count: 'exact', head: true }).eq('race_id', race.id)
   ]);
   if (res.error) throw res.error;
   const flagged = res.data.filter(r => r.needs_review).length;
-  const rows = res.data.map((r, i) => `<div class="tr" style="grid-template-columns:30px 1fr auto auto;gap:8px;min-height:42px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
-      <span class="mono small muted">${r.finish_position >= 999 ? '–' : r.finish_position}</span>
-      <span style="display:flex;align-items:center;gap:9px">${tbar(r.drivers?.team)}<span><span class="nm">${esc(r.drivers?.name)}</span><div class="small muted">${esc(r.raw_status || '')}</div></span></span>
-      <span class="pill ${r.status === 'classified' ? 'grey' : r.status === 'dq' ? 'red' : ''}" style="font-size:10px">${STATUS_LABEL[r.status]}${r.needs_review ? ' ⚑' : ''}</span>
-      <button class="btn small ghost" style="min-height:36px;padding:0 10px" data-act="editResult" data-code="${esc(r.drivers?.code)}" data-status="${r.status}" data-pos="${r.finish_position}" data-name="${esc(r.drivers?.name)}">Edit</button></div>`).join('');
+  const rows = res.data.map((r, i) => `<div class="tr srt" data-id="${esc(r.drivers?.code)}" style="grid-template-columns:30px 24px minmax(0,1fr) auto auto;min-height:46px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">${GRIP}
+      <span class="mono small muted slotno">${r.finish_position >= 999 ? '–' : r.finish_position}</span>
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(r.drivers?.team)}<span style="min-width:0"><span class="nm">${esc(dn(r.drivers))}</span><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.raw_status || '')}</div></span></span>
+      <span class="pill ${r.status === 'classified' ? 'grey' : r.status === 'dq' ? 'red' : ''}" style="font-size:10px;padding:3px 7px">${STATUS_LABEL[r.status]}${r.needs_review ? ' ⚑' : ''}</span>
+      <button class="btn small ghost" style="min-height:36px;padding:0 10px" data-act="editResult" data-code="${esc(r.drivers?.code)}" data-status="${r.status}" data-pos="${r.finish_position}" data-name="${esc(dn(r.drivers))}">Edit</button></div>`).join('');
   return `<div class="card plain"><div class="field"><label for="rs-r">Race</label><select class="inp" id="rs-r" data-change="resrace">${list.map(r => `<option value="${r.id}" ${r.id === race.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))} (${esc(r.status.replace('_', ' '))})</option>`).join('')}</select></div>
       <div class="rowbtns"><span class="pill ${race.status === 'final' ? 'green' : 'grey'}">${esc(race.status.replace('_', ' ').toUpperCase())}</span>
         <span class="small muted">${res.data.length} results loaded${ent.count ? ' · ' + ent.count + ' on the grid' : ''}${s.review_results ? ' · review is ON' : ' · review is OFF (finalizes itself)'}</span></div></div>
@@ -588,7 +736,9 @@ async function resultsAdmin() {
       <form data-form="importresults"><button class="btn" type="submit">Load results for round ${race.round}</button></form></div>
     ${res.data.length ? `<div class="sect"><span class="h2">Classification</span>${flagged ? `<span class="pill red">${flagged} TO CHECK</span>` : ''}</div>
       ${flagged ? '<div class="msg">⚑ marks a driver who has a finishing position but isn\'t a clean finish. Check it, tap Edit if it needs changing, then finalize.</div>' : ''}
-      <div class="list">${rows}</div>
+      <div class="muted small" style="padding:0 4px">Drag the handle to change the finishing order, then save it.</div>
+      <div class="list" id="reslist" data-sortable data-dirty="saveresorder">${rows}</div>
+      <button class="btn" id="saveresorder" data-act="saveResultOrder" disabled>Save new order</button>
       <div class="rowbtns">${race.status === 'final' ? '<button class="btn ghost" style="flex:1" data-act="reopenRace" data-id="' + race.id + '">Reopen (late penalty)</button>' : '<button class="btn" style="flex:1" data-act="finalizeRace" data-id="' + race.id + '" data-flagged="' + flagged + '">Finalize and pay out</button>'}</div>
       <div class="card plain"><div class="h2">After finalizing</div><div class="muted small">Load the FIA standings for this round (Grid tab) so the next sheet is ordered correctly.</div></div>` : ''}`;
 }
@@ -634,6 +784,11 @@ const act = {
       ${PERMS.map(([k, l]) => `<label class="check"><input type="checkbox" name="perm" value="${k}" ${(p.permissions || []).includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}
       <div class="rowbtns" style="margin-top:6px"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
   },
+  pickNav(el) {
+    const list = S.races.filter(r => r.status !== 'cancelled'); const i = list.findIndex(r => r.id === S.pickRaceId) + (+el.dataset.dir);
+    if (list[i]) { S.pickRaceId = list[i].id; S.pc = null; } render().then(() => window.scrollTo(0, 0));
+  },
+  pickCurrent() { S.pickRaceId = null; S.pc = null; render().then(() => window.scrollTo(0, 0)); },
   togglePick(el) {
     const r = +el.dataset.row; const need = S.season.picks_per_owner;
     if (S.sel.includes(r)) S.sel = S.sel.filter(x => x !== r); else if (S.sel.length < need) S.sel = [...S.sel, r]; else { flash(`You can only pick ${need}. Tap one to remove it first.`, 'err'); }
@@ -665,6 +820,92 @@ const act = {
     await run(() => S.sb.rpc('reopen_race', { p_race_id: +el.dataset.id }), 'Race reopened.'); render();
   },
   closeDlg: closeDialog,
+  addMult() { const g = $('#multgrid'); const n = g.children.length + 1; const last = g.lastElementChild?.querySelector('input')?.value || '1.0'; g.insertAdjacentHTML('beforeend', multCell(n, last)); $('#multcount').textContent = n + ' rows'; },
+  delMult() { const g = $('#multgrid'); if (g.children.length <= 1) return; g.lastElementChild.remove(); $('#multcount').textContent = g.children.length + ' rows'; },
+  editDriver(el) {
+    const d = (S.driverCache || []).find(x => x.id === +el.dataset.id); if (!d) return;
+    dialog(`<form data-form="drvedit" data-id="${d.id}" style="display:flex;flex-direction:column;gap:10px">
+      <div class="h2">${esc(d.name)} · ${esc(d.code || '')}</div>
+      <div class="field"><label for="de-n">Nickname (shown everywhere in the app)</label><input class="inp" id="de-n" name="nickname" value="${esc(d.nickname || '')}" placeholder="${esc(d.name)}"></div>
+      <div class="field"><label for="de-t">Team</label><input class="inp" id="de-t" name="team" value="${esc(d.team || '')}"></div>
+      <div class="muted small">Leave the nickname empty to use the full name.</div>
+      <div class="rowbtns"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
+  },
+  cancelRace(el) {
+    const r = S.races.find(x => x.id === +el.dataset.id); const s = S.season;
+    const money_ = racePurse(s, r), each = S.ownerCount ? money_ / S.ownerCount : 0;
+    const others = S.races.filter(x => x.id !== r.id && ['scheduled', 'open', 'locked', 'results_pending'].includes(x.status)).length;
+    dialog(`<form data-form="cancelrace" data-id="${r.id}" style="display:flex;flex-direction:column;gap:10px">
+      <div class="h2">Cancel round ${r.round} · ${esc(shortName(r.name))}</div>
+      <div class="msg err" style="color:var(--text)">This race will not be scored. Its pot is <b>${money(money_)}</b>. What should happen to that money?</div>
+      <label class="check"><input type="radio" name="mode" value="spread" ${others ? 'checked' : 'disabled'}> <span>Add it to the remaining ${others} race${others === 1 ? '' : 's'}</span></label>
+      <label class="check"><input type="radio" name="mode" value="refund" ${others ? '' : 'checked'}> <span>Give it back to the owners equally (${money(each)} each)</span></label>
+      <div class="rowbtns"><button class="btn" type="submit" style="background:var(--danger)">Cancel the race</button><button class="btn ghost" type="button" data-act="closeDlg">Keep the race</button></div></form>`);
+  },
+  cancelSeason() {
+    const s = S.season; const un = S.races.filter(r => ['scheduled', 'open', 'locked', 'results_pending'].includes(r.status));
+    const total = un.reduce((a, r) => a + racePurse(s, r), 0), each = S.ownerCount ? total / S.ownerCount : 0;
+    dialog(`<form data-form="cancelseason" style="display:flex;flex-direction:column;gap:10px">
+      <div class="h2">Cancel the ${s.year} season</div>
+      <div class="msg err" style="color:var(--text)">${un.length} race${un.length === 1 ? '' : 's'} that haven't been finalized will be cancelled. Their pots add up to <b>${money(total)}</b>. What should happen to that money?</div>
+      <label class="check"><input type="radio" name="mode" value="refund" checked> <span>Give it back to the owners equally (${money(each)} each)</span></label>
+      <label class="check"><input type="radio" name="mode" value="keep"> <span>Keep it in the league (no refund recorded)</span></label>
+      <div class="rowbtns"><button class="btn" type="submit" style="background:var(--danger)">Cancel the season</button><button class="btn ghost" type="button" data-act="closeDlg">Keep the season</button></div></form>`);
+  },
+  apReveal() {
+    dialog(`<div style="display:flex;flex-direction:column;gap:10px"><div class="h2">Before you look</div>
+      <div class="msg err" style="color:var(--text)">You're about to see every owner's picks, including races that haven't locked yet. Only go ahead if you need to fix something. Changing someone's picks is recorded as an admin change.</div>
+      <div class="rowbtns"><button class="btn" data-act="apGo">Show picks</button><button class="btn ghost" data-act="closeDlg">Cancel</button></div></div>`);
+  },
+  apGo() { S.apUnlocked = true; closeDialog(); render(); },
+  apHide() { S.apUnlocked = false; render(); },
+  apEdit(el) {
+    const c = S.apCache; if (!c) return; S.apOwner = { id: el.dataset.owner, name: el.dataset.name, sel: [...(c.picks[el.dataset.owner] || [])] }; apDialog();
+  },
+  apToggle(el) {
+    const o = S.apOwner, r = +el.dataset.row, need = S.season.picks_per_owner;
+    if (o.sel.includes(r)) o.sel = o.sel.filter(x => x !== r); else if (o.sel.length < need) o.sel = [...o.sel, r]; else flash(`Only ${need} picks. Tap one to remove it first.`, 'err');
+    apDialog();
+  },
+  async apSave() {
+    const o = S.apOwner; await run(() => S.sb.rpc('admin_set_picks', { p_race_id: S.apCache.raceId, p_owner: o.id, p_rows: [...o.sel].sort((a, b) => a - b) }), `Picks saved for ${o.name}.`);
+    S.pcStale = true; closeDialog(); render();
+  },
+  async saveSheetOrder() {
+    const ids = [...document.querySelectorAll('#sheetlist [data-id]')].map(x => +x.dataset.id); const race = S.races.find(r => r.id === S.sheetRace);
+    const have = await S.sb.from('picks').select('owner_id', { count: 'exact', head: true }).eq('race_id', race.id);
+    if ((have.count || 0) > 0 && !confirm('Owners have already picked for this race. Their picks stay on the same ROW numbers, so the drivers they chose will change with this new order. Continue?')) return;
+    await run(() => S.sb.rpc('set_sheet_order', { p_race_id: race.id, p_driver_ids: ids }), 'New order saved.'); S.pcStale = true; render();
+  },
+  async saveResultOrder() {
+    const codes = [...document.querySelectorAll('#reslist [data-id]')].map(x => x.dataset.id);
+    if (!confirm('Save this finishing order? Positions are renumbered from the top of the list.')) return;
+    await run(() => S.sb.rpc('set_result_order', { p_race_id: S.resRace, p_codes: codes, p_session: 'race' }), 'Finishing order saved.'); render();
+  },
+  chartHi(el) { S.chart.hi = S.chart.hi === el.dataset.id ? null : el.dataset.id; const b = $('#chartbox'); if (b) b.innerHTML = chartHtml(); },
+  async menu() {
+    const dr = $('#drawer'); let mine = S.seasons;
+    if (!can('settings') && !S.me.is_admin) {
+      const so = await S.sb.from('season_owners').select('season_id').eq('owner_id', S.me.user_id);
+      const ids = new Set((so.data || []).map(x => x.season_id)); const sub = S.seasons.filter(x => ids.has(x.id) || x.id === S.season?.id); if (sub.length) mine = sub;
+    }
+    dr.innerHTML = `<div class="scrim" data-act="closeMenu"></div><aside role="dialog" aria-label="Menu">
+      <div class="brand" style="margin:0 0 10px 4px"><span class="bar"></span>F1 League</div>
+      <div class="eyebrow" style="padding:4px 4px 2px">Seasons</div>
+      ${mine.map(x => `<button class="dritem${x.id === S.season?.id ? ' on' : ''}" data-act="pickSeason" data-id="${x.id}"><span>${x.year} season</span><small>${x.id === S.season?.id ? 'viewing' : ''}</small></button>`).join('') || '<div class="muted small" style="padding:6px 4px">No seasons yet.</div>'}
+      <div style="flex:1"></div>
+      <button class="dritem" data-act="goProfile">Profile &amp; settings</button>
+      <button class="dritem" data-act="signout">Sign out</button>
+      <div class="ver" style="padding:6px 4px 0">App version v${VERSION}</div></aside>`;
+    dr.hidden = false;
+  },
+  goProfile() { act.closeMenu(); location.hash = '#/profile'; },
+  closeMenu() { const dr = $('#drawer'); dr.hidden = true; dr.innerHTML = ''; },
+  async pickSeason(el) {
+    act.closeMenu(); const x = S.seasons.find(v => v.id === +el.dataset.id); if (!x) return;
+    S.season = x; S.pc = null; S.pickRaceId = null; S.sheetRace = null; S.resRace = null; S.raceSel = null; S.chart = null; localStorage.setItem('seasonId', x.id);
+    await loadRaces(); if (location.hash !== '#/home') location.hash = '#/home'; else render();
+  },
   async genPots() {
     if (!confirm('Generate random race pots for the races that have not started? Existing pots on those races are replaced.')) return;
     await run(() => S.sb.rpc('generate_pots', { p_season_id: S.season.id }), 'Race pots generated.'); render();
@@ -675,7 +916,7 @@ const act = {
     dialog(`<form data-form="editrace" data-id="${r.id}" style="display:flex;flex-direction:column;gap:10px">
       <div class="h2">Edit round ${r.round}</div>
       <div class="field"><label for="er-n">Name</label><input class="inp" id="er-n" name="name" value="${esc(r.name)}" required></div>
-      <div class="field"><label for="er-f">First Practice (${esc(tz)})</label><input class="inp" id="er-f" name="fp1" type="datetime-local" value="${toLocalInput(r.fp1_start, tz)}"></div>
+      <div class="field"><label for="er-f">Free Practice 1 (FP1) (${esc(tz)})</label><input class="inp" id="er-f" name="fp1" type="datetime-local" value="${toLocalInput(r.fp1_start, tz)}"></div>
       <div class="field"><label for="er-r">Race start (${esc(tz)})</label><input class="inp" id="er-r" name="race" type="datetime-local" value="${toLocalInput(r.race_start, tz)}"></div>
       <div class="field"><label for="er-d">Picks lock (${esc(tz)})</label><input class="inp" id="er-d" name="dl" type="datetime-local" value="${toLocalInput(r.pick_deadline, tz)}"></div>
       <div class="field"><label for="er-p">Race pot (% of purse)</label><input class="inp" id="er-p" name="pot" type="number" step="0.0001" value="${r.pot_pct}"></div>
@@ -706,6 +947,27 @@ const forms = {
   async adddriver(f) {
     const d = new FormData(f);
     await run(() => S.sb.from('drivers').upsert({ code: d.get('code').trim().toUpperCase(), name: d.get('name').trim(), team: d.get('team').trim() || null }, { onConflict: 'code' }), 'Driver saved.'); render();
+  },
+  async gridswap(f) {
+    const d = new FormData(f); const out = d.get('out'), inn = d.get('inn');
+    const r = await run(() => S.sb.rpc('swap_grid_driver', { p_season_id: S.season.id, p_out_code: out, p_in_code: inn }));
+    if (r) flash(`${inn} replaces ${out} on ${r.data} upcoming race${r.data === 1 ? '' : 's'}.`, 'ok'); render();
+  },
+  async drvedit(f) {
+    const d = new FormData(f); const nick = (d.get('nickname') || '').trim();
+    await run(() => S.sb.from('drivers').update({ nickname: nick || null, team: (d.get('team') || '').trim() || null }).eq('id', f.dataset.id), 'Driver saved.');
+    closeDialog(); render();
+  },
+  async cancelrace(f) {
+    const mode = new FormData(f).get('mode'); const id = +f.dataset.id;
+    await run(() => mode === 'refund' ? S.sb.rpc('cancel_race_refund', { p_race_id: id }) : S.sb.rpc('cancel_race', { p_race_id: id }), mode === 'refund' ? 'Race cancelled. The pot went back to the owners.' : 'Race cancelled. The pot moved to the remaining races.');
+    closeDialog(); S.pc = null; render();
+  },
+  async cancelseason(f) {
+    const mode = new FormData(f).get('mode'); const sid = S.season.id;
+    if (mode === 'refund') await run(() => S.sb.rpc('cancel_season', { p_season_id: sid }), 'Season cancelled. The money went back to the owners.');
+    else await run(() => S.sb.from('races').update({ status: 'cancelled', pot_pct: 0 }).eq('season_id', sid).in('status', ['scheduled', 'open', 'locked', 'results_pending']), 'Season cancelled.');
+    closeDialog(); S.pc = null; render();
   },
   async savegrid(f) {
     const ids = new FormData(f).getAll('d').map(Number); const s = S.season;
@@ -786,13 +1048,13 @@ const forms = {
   },
   async season(f) {
     const d = new FormData(f); const s = S.season;
-    const mult = d.get('mult').split(/[\s,]+/).filter(Boolean).map(Number);
-    if (mult.some(isNaN) || !mult.length) { flash('Multipliers must be numbers.', 'err'); return render(); }
+    const mult = d.getAll('m').map(v => Number(v));
+    if (!mult.length || mult.some(v => isNaN(v) || v < 0)) { flash('Every multiplier needs a number.', 'err'); return render(); }
     const patch = {
-      buy_in: +d.get('buy_in'), picks_per_owner: +d.get('picks'), podium_prizes: d.get('podium').split(/[\s,]+/).filter(Boolean).map(Number),
+      buy_in: +d.get('buy_in'), picks_per_owner: +d.get('picks'), podium_prizes: [0, 1, 2].map(i => Number(d.get('pod' + i)) || 0),
       pot_min_pct: +d.get('pmin'), pot_max_pct: +d.get('pmax'), pot_step: +d.get('pstep'), multipliers: mult, timezone: d.get('tz'),
       pick_deadline_before_fp1: `${+d.get('fpmin') || 0} minutes`,
-      review_sheets: d.has('rev_sheets'), review_results: d.has('rev_results'), redistribute_unscored_pot: d.has('redis')
+      review_sheets: d.has('rev_sheets'), review_results: d.has('rev_results')
     };
     const r = await run(() => S.sb.from('seasons').update(patch).eq('id', s.id).select().single(), 'Settings saved.');
     if (r) S.season = r.data; render();
@@ -826,6 +1088,33 @@ const forms = {
   }
 };
 
+/* ---------- drag-and-drop lists (grab the handle, drag up or down) ---------- */
+function makeSortable(list) {
+  let drag = null;
+  const renumber = () => {
+    const items = [...list.querySelectorAll('[data-id]')]; let mults = []; try { mults = JSON.parse(list.dataset.mults || '[]'); } catch (e) {}
+    items.forEach((it, i) => { const a = it.querySelector('.slotno'); if (a) a.textContent = i + 1; const m = it.querySelector('.slotmult'); if (m && mults[i] != null) m.textContent = '× ' + Number(mults[i]).toFixed(1); });
+    const b = $('#' + (list.dataset.dirty || '_'));
+    if (b) b.disabled = false;
+  };
+  list.addEventListener('pointerdown', e => {
+    const g = e.target.closest('[data-grip]'); if (!g) return; const item = g.closest('[data-id]'); if (!item) return;
+    e.preventDefault(); try { list.setPointerCapture(e.pointerId); } catch (x) {} drag = item; item.classList.add('dragging');
+  });
+  list.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const others = [...list.querySelectorAll('[data-id]')].filter(x => x !== drag);
+    const after = others.find(x => { const r = x.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+    if (after) { if (drag.nextElementSibling !== after) list.insertBefore(drag, after); } else if (list.lastElementChild !== drag) list.appendChild(drag);
+    if (e.clientY < 90) window.scrollBy(0, -10); else if (e.clientY > window.innerHeight - 130) window.scrollBy(0, 10);
+    renumber();
+  });
+  const end = () => { if (!drag) return; drag.classList.remove('dragging'); drag = null; renumber(); };
+  list.addEventListener('pointerup', end); list.addEventListener('pointercancel', end);
+}
+function initSortables() { document.querySelectorAll('[data-sortable]').forEach(makeSortable); }
+const GRIP = '<span class="grip" data-grip aria-label="Drag to reorder" role="img"><svg viewBox="0 0 16 16"><circle cx="5" cy="3" r="1.4"/><circle cx="11" cy="3" r="1.4"/><circle cx="5" cy="8" r="1.4"/><circle cx="11" cy="8" r="1.4"/><circle cx="5" cy="13" r="1.4"/><circle cx="11" cy="13" r="1.4"/></svg></span>';
+
 /* ---------- event wiring ---------- */
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
@@ -842,6 +1131,7 @@ document.addEventListener('change', e => {
   if (el.dataset.change === 'gridtoggle') { gridToggle(el); return; }
   if (el.dataset.change === 'raceselect') { S.raceSel = +el.value; render(); return; }
   if (el.dataset.change === 'resrace') { S.resRace = +el.value; render(); return; }
+  if (el.dataset.change === 'aprace') { S.apRace = +el.value; render(); return; }
   if (el.dataset.change === 'sheetrace') { S.sheetRace = +el.value; render(); return; }
   if (el.dataset.change === 'season') { S.pc = null; localStorage.setItem('seasonId', el.value); S.season = S.seasons.find(s => s.id === +el.value); loadRaces().then(render); }
 });
