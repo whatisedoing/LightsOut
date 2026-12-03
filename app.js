@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.8.0
+/* F1 Fantasy League - app v0.9.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -55,11 +55,32 @@ function countdown(iso) {
 const can = p => !!S.me && (S.me.is_admin || (S.me.permissions || []).includes(p));
 const anyAdmin = () => !!S.me && (S.me.is_admin || (S.me.permissions || []).length > 0);
 
+/* ---------- opening screen (shows when you come back after a while) ---------- */
+const AWAY_MS = 20 * 60 * 1000;
+function playSplash() {
+  const el = document.getElementById('splash'); if (!el) return;
+  el.classList.remove('done', 'play'); void el.offsetWidth; el.classList.add('play');
+  clearTimeout(playSplash.t); playSplash.t = setTimeout(() => el.classList.add('done'), 2300);
+}
+function stampActive() { try { localStorage.setItem('lastActive', String(Date.now())); } catch (e) {} }
+function initSplash() {
+  const el = document.getElementById('splash');
+  if (el) { el.addEventListener('click', () => el.classList.add('done')); if (!el.classList.contains('done')) playSplash.t = setTimeout(() => el.classList.add('done'), 2300); }
+  stampActive(); setInterval(stampActive, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { stampActive(); return; }
+    let last = 0; try { last = Number(localStorage.getItem('lastActive')) || 0; } catch (e) {}
+    if (last && Date.now() - last > AWAY_MS) playSplash();
+    stampActive();
+  });
+}
+
 /* ---------- small UI helpers ---------- */
 const icons = {
   home: '<path d="M5 20V10M12 20V4M19 20v-7"/>', picks: '<path d="M4 7l2 2 3-4M4 17l2 2 3-4M13 8h7M13 18h7"/>',
   race: '<path d="M5 21V4M5 5h13l-2 4 2 4H5"/>', money: '<circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10.5c0-1 1-1.5 2.5-1.5s2.5.6 2.5 1.6-1 1.4-2.5 1.8-2.5.8-2.5 1.8 1 1.6 2.5 1.6 2.5-.5 2.5-1.5"/>',
   admin: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  rules: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M8 9h8M8 13h6"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'
 };
 const svg = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[k]}</svg>`;
@@ -108,10 +129,11 @@ async function boot() {
   window.addEventListener('hashchange', () => { parseHash(); render(); });
   parseHash(); await render();
   setInterval(tick, 30000);
+  initSplash();
 }
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
-  S.tab = ['home', 'picks', 'race', 'money', 'admin', 'profile'].includes(h[0]) ? h[0] : 'home';
+  S.tab = ['home', 'picks', 'race', 'money', 'rules', 'admin', 'profile'].includes(h[0]) ? h[0] : 'home';
   if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts'].includes(h[1])) S.adminTab = h[1];
 }
 function tick() { document.querySelectorAll('[data-deadline]').forEach(el => el.textContent = countdown(el.dataset.deadline)); }
@@ -156,13 +178,14 @@ async function render() {
     else if (S.tab === 'profile') body = profileView();
     else if (S.tab === 'picks') body = await picksView();
     else if (S.tab === 'race') body = await raceView();
+    else if (S.tab === 'rules') body = await rulesView();
     else body = await moneyView();
-    const tabs = [['home', 'Standings'], ['picks', 'Picks'], ['race', 'Race'], ['money', 'Money']];
+    const tabs = [['home', 'Standings'], ['picks', 'Picks'], ['race', 'Race'], ['money', 'Money'], ['rules', 'Rules']];
     if (anyAdmin()) tabs.push(['admin', 'Admin']);
     app.innerHTML = `
       <div class="top"><div style="display:flex;align-items:center;gap:6px;min-width:0">
           <button class="iconbtn" data-act="menu" aria-label="Menu and seasons"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-          <div class="brand"><span class="bar"></span>F1 League</div>
+          <div class="brand"><img class="mark" src="icons/mark.svg" alt="" width="26" height="31">F1 League</div>
           ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
         <div style="display:flex;align-items:center;gap:2px"><span class="ver">v${VERSION}</span>
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">${icons.gear}</svg></a></div></div>
@@ -179,7 +202,7 @@ const soon = title => `<div class="card plain"><div class="h2">${esc(title)}</di
 function authView(app, mode = 'in') {
   const create = mode === 'create';
   app.innerHTML = `<div class="center">
-    <div class="brand" style="font-size:20px"><span class="bar"></span>F1 Fantasy League</div>
+    <div class="authlogo"><img src="icons/logo.svg" alt="F1 Fantasy League" width="230" height="175"></div>
     <div class="seg" role="tablist"><a href="#" data-act="authmode" data-mode="in" class="${create ? '' : 'on'}">Sign in</a><a href="#" data-act="authmode" data-mode="create" class="${create ? 'on' : ''}">Create account</a></div>
     ${flashHtml()}
     <form data-form="${create ? 'signup' : 'signin'}" style="display:flex;flex-direction:column;gap:12px">
@@ -199,7 +222,7 @@ function recoveryView(app) {
       <button class="btn" type="submit">Save password</button></form></div>`;
 }
 function pendingView(app) {
-  app.innerHTML = `<div class="center"><div class="brand" style="font-size:20px"><span class="bar"></span>F1 Fantasy League</div>
+  app.innerHTML = `<div class="center"><div class="authlogo"><img src="icons/logo.svg" alt="F1 Fantasy League" width="230" height="175"></div>
     <div class="card plain"><div class="h2">Not invited yet</div>
     <div class="muted">You're signed in as ${esc(S.session.user.email)}, but this email isn't on the owner list. Ask the admin to invite this address, then reopen the app.</div>
     <button class="btn" data-act="reload">Check again</button><button class="btn ghost" data-act="signout">Sign out</button></div>
@@ -328,9 +351,23 @@ async function initPush() {
     ? `<div style="color:var(--green);font-weight:600">✓ Push is on for this device</div><div class="rowbtns">${test}<button class="btn small ghost" data-act="pushOff">Turn off</button></div>`
     : `<div class="rowbtns"><button class="btn small" data-act="pushOn">Turn on push for this device</button>${test}</div>`;
 }
+/* ---------- installing the app ---------- */
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; if (S.tab === 'profile') render(); });
+window.addEventListener('appinstalled', () => { S.installEvt = null; if (S.tab === 'profile') render(); });
+const isStandalone = () => navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+function installCard() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), android = /Android/.test(navigator.userAgent);
+  let body;
+  if (isStandalone()) body = '<div style="color:var(--green);font-weight:600">✓ Installed on this device</div>';
+  else if (S.installEvt) body = '<div class="small muted">Add the app to your home screen so it opens full-screen, like any other app.</div><button class="btn" data-act="installApp">Install the app</button>';
+  else if (ios) body = '<div class="small muted">In Safari, tap the <b>Share</b> button (the square with an arrow), then choose <b>Add to Home Screen</b>. Open the app from that icon from now on.</div>';
+  else if (android) body = '<div class="small muted">Open your browser menu (the three dots) and tap <b>Install app</b> or <b>Add to Home screen</b>.</div>';
+  else body = '<div class="small muted">In Chrome or Edge, click the install icon at the right end of the address bar, or open the browser menu and choose <b>Install F1 Fantasy League</b>.</div>';
+  return `<div class="card plain"><div class="h2">Install the app</div>${body}</div>`;
+}
 function profileView() {
   const m = S.me;
-  return `<div class="card plain"><div class="h2">Your profile</div>
+  return `${installCard()}<div class="card plain"><div class="h2">Your profile</div>
     <form data-form="profile" style="display:flex;flex-direction:column;gap:12px">
       <div class="field"><label for="p-name">Display name</label><input class="inp" id="p-name" name="name" value="${esc(m.display_name)}" required></div>
       <div class="field"><label for="p-tz">Time zone (all times are shown in this)</label><select class="inp" id="p-tz" name="tz">${tzOptions(m.timezone)}</select></div>
@@ -738,6 +775,44 @@ async function picksAdmin() {
 /* ---------- money ---------- */
 const todayIn = tz => { const p = tzParts(new Date(), tz); return `${p.year}-${p.month}-${p.day}`; };
 const settleOf = b => Number(b.total_winnings || 0) - Number(b.buy_in || 0) + Number(b.paid_in || 0) - Number(b.paid_out || 0);   // + = the league owes them, - = they owe the league
+async function rulesView() {
+  const se = S.season;
+  if (!se) return `<div class="card plain"><div class="h2">Rules</div><div class="muted">There is no season yet.</div></div>`;
+  const sc = await S.sb.from('season_scoring').select('session_type,enabled,points_table,triple_bonus').eq('season_id', se.id);
+  const rows = sc.data || [], race = rows.find(x => x.session_type === 'race') || { points_table: [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], triple_bonus: 30 }, sprint = rows.find(x => x.session_type === 'sprint' && x.enabled);
+  const pt = (race.points_table || []).map(Number), mult = (se.multipliers || []).map(Number), pods = (se.podium_prizes || []).map(Number), k = se.picks_per_owner, n = S.ownerCount || 0;
+  const ord = i => i + (['th', 'st', 'nd', 'rd'][(i % 100 >> 3 ^ 1 && i % 10 < 4) ? i % 10 : 0]);
+  const chips = (arr, f) => `<div style="display:flex;flex-wrap:wrap;gap:6px">${arr.map(f).join('')}</div>`;
+  const chip = (a, b) => `<span class="pill grey mono" style="display:inline-flex;gap:6px"><span style="opacity:.7">${a}</span><b>${b}</b></span>`;
+  const sect = (title, body, open) => `<details class="card plain rules" style="padding:10px 14px" ${open ? 'open' : ''}><summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;min-height:40px">
+      <span class="h2" style="margin:0">${title}</span><span class="chev muted" aria-hidden="true">▾</span></summary><div class="rbody">${body}</div></details>`;
+  const exRow = Math.min(9, mult.length) || 1, exMult = mult[exRow - 1] || 1, exPos = Math.min(3, pt.length) || 1, exPts = (pt[exPos - 1] || 0) * exMult;
+  const purse = n * Number(se.buy_in) - pods.reduce((a, b) => a + b, 0), potEx = purse > 0 ? purse * 0.04 : 0;
+  const timeNote = S.me?.timezone ? ` Times are shown in your time zone (${esc(tzLabel(S.me.timezone))}).` : '';
+  const a = sect('The basics', `<p>Before each race, every owner picks <b>${k} driver${k === 1 ? '' : 's'}</b> from that race's selection sheet. Everyone picks from the same sheet.</p>
+      <p>Picks lock at the deadline shown on the Standings and Picks tabs. You can change your picks as often as you like until then.${timeNote} Once it's locked, everyone's picks become visible.</p>
+      <p>Forget to pick? Your picks from your last race carry over automatically, as long as those drivers are still on the sheet.</p>`, true)
+    + sect('The sheet and multipliers', `<p>The sheet lists the drivers in order of the F1 drivers' championship standings going into the race. Each row has a <b>multiplier</b>: the top of the standings has the smallest, and it climbs as you go down, so picking a long shot pays off far more.</p>
+      ${mult.length ? chips(mult, (m, i) => chip('Row ' + (i + 1), '×' + m)) : '<div class="muted">The multipliers have not been set yet.</div>'}
+      <p class="small muted">Drivers are placed by points, then by who has the better results, until the order is settled. The multiplier belongs to the row, so it stays put even when a driver moves up or down.</p>`)
+    + sect('How points work', `<p>A driver's finishing position earns face-value points:</p>
+      ${chips(pt, (p, i) => chip(ord(i + 1), p))}
+      <p>Your pick's points are the face value <b>times that row's multiplier</b>. Add up all ${k} picks.</p>
+      <div class="card" style="border-top-color:var(--amber);padding:10px 12px;gap:4px"><div class="eyebrow">Example</div><div>A driver on row ${exRow} (×${exMult}) finishes ${ord(exPos)}: ${pt[exPos - 1] ?? 0} × ${exMult} = <b>${Math.round(exPts * 100) / 100} points</b>.</div></div>
+      <p><b>Triple bonus:</b> if all ${k} of your picks score points in the race, you get <b>+${Number(race.triple_bonus)}</b> bonus points.</p>
+      <p class="small muted">A driver who retires, doesn't start or isn't classified scores nothing. A disqualified driver is removed from the order and everyone behind moves up a place.${sprint ? ' Sprint races also score, using their own points table.' : ''}</p>`)
+    + sect('Race winnings', `<p>Each race has its own pot: a share of the season purse, between <b>${Number(se.pot_min_pct)}%</b> and <b>${Number(se.pot_max_pct)}%</b>. The purse is everyone's buy-in minus the season prizes${n ? ` (${n} owners × $${Number(se.buy_in)} − $${pods.reduce((x, y) => x + y, 0)} = $${purse.toFixed(0)})` : ''}.</p>
+      <p>The pot is shared out by points: your cut is <b>your points ÷ everyone's points</b> that race.${potEx ? ` For example, a 4% pot is about <b>$${potEx.toFixed(2)}</b>.` : ''}</p>
+      <p class="small muted">${se.redistribute_unscored_pot ? 'If a race is cancelled, or nobody scores, its pot is moved to the remaining races.' : 'If a race is cancelled or nobody scores, its pot is not carried forward.'} Race winnings show on the Race and Money tabs once the results are final.</p>`)
+    + sect('Season prizes', `<p>After the last race, the top owners by total dollars earned share the season prizes:</p>
+      ${chips(pods.filter(p => p > 0), (p, i) => chip(ord(i + 1), '$' + p))}
+      <p class="small muted">If owners tie on dollars, they split the prizes of the places they share.</p>`)
+    + sect('Money and settling up', `<p>The buy-in is <b>$${Number(se.buy_in)}</b>, but only a <b>$${Number(se.retainer || 0)} retainer</b> is paid up front. The rest is settled at the end of the season from your winnings, so most owners never send money back and forth.</p>
+      <div class="card" style="border-top-color:var(--amber);padding:10px 12px;gap:4px"><div class="eyebrow">At the end of the season</div>
+        <div>Total winnings (race winnings + any season prize) − $${Number(se.buy_in)} + what you've paid in.</div>
+        <div class="small muted">Above zero: the league pays you the difference. Below zero: you pay the league. The Money tab shows where you stand right now.</div></div>`);
+  return `<div class="card"><div class="eyebrow">${se.year} season</div><div class="big">League rules</div><div class="small muted">Tap a section to open it. These update automatically if the admin changes the settings.</div></div>${a}`;
+}
 async function moneyView() {
   const s = S.season; if (!s) return soon('Money');
   const admin = can('payments');
@@ -1025,6 +1100,11 @@ const act = {
     if (!confirm('Delete ALL placeholder owners and everything they own (picks, points, payments)? Real accounts are not touched. This can\'t be undone.')) return;
     const r = await run(() => S.sb.rpc('delete_all_placeholders')); if (r) flash(`Deleted ${r.data} placeholders.`, 'ok'); S.chart = null; render();
   },
+  async installApp() {
+    const e = S.installEvt; if (!e) return;
+    e.prompt(); try { await e.userChoice; } catch (err) {}
+    S.installEvt = null; render();
+  },
   async pushOn() {
     try {
       if (!pushSupported()) throw new Error("This browser can't do push reminders.");
@@ -1127,7 +1207,7 @@ const act = {
       const ids = new Set((so.data || []).map(x => x.season_id)); const sub = S.seasons.filter(x => ids.has(x.id) || x.id === S.season?.id); if (sub.length) mine = sub;
     }
     dr.innerHTML = `<div class="scrim" data-act="closeMenu"></div><aside role="dialog" aria-label="Menu">
-      <div class="brand" style="margin:0 0 10px 4px"><span class="bar"></span>F1 League</div>
+      <div class="brand" style="margin:0 0 10px 4px"><img class="mark" src="icons/mark.svg" alt="" width="26" height="31">F1 League</div>
       <div class="eyebrow" style="padding:4px 4px 2px">Seasons</div>
       ${mine.map(x => `<button class="dritem${x.id === S.season?.id ? ' on' : ''}" data-act="pickSeason" data-id="${x.id}"><span>${x.year} season</span><small>${x.id === S.season?.id ? 'viewing' : ''}</small></button>`).join('') || '<div class="muted small" style="padding:6px 4px">No seasons yet.</div>'}
       <div style="flex:1"></div>

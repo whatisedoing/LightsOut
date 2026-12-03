@@ -4,7 +4,8 @@
   --you:#2A2023; --danger:#E0705F;
 }
 *{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+html{background:var(--bg)}
+html,body{margin:0;color:var(--text);font-family:Inter,system-ui,sans-serif;-webkit-text-size-adjust:100%}
 body{min-height:100vh;min-height:100dvh}
 #app{max-width:520px;margin:0 auto;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 .mono{font-family:'JetBrains Mono',ui-monospace,monospace}
@@ -151,3 +152,32 @@ summary::-webkit-details-marker{display:none}
 input:checked+.segopt{background:var(--card);color:var(--text)}
 dialog .seg input:checked+.segopt{background:var(--bg)}
 .pill{white-space:nowrap}
+
+/* logo: header mark, login logo, faint page watermark */
+.brand .mark{display:block;height:31px;width:auto}
+.authlogo{display:flex;justify-content:center;margin:-4px 0 -6px}
+.authlogo img{width:min(62vw,230px);height:auto;filter:drop-shadow(0 8px 24px rgba(191,74,60,.25))}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:url(icons/mark.svg) no-repeat 50% 58%/min(78vw,380px);opacity:.045}
+details.rules .rbody{display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:1.5;padding:4px 0 6px}
+details.rules .rbody p{margin:0}
+
+/* opening screen */
+#splash{position:fixed;inset:0;z-index:9999;background:radial-gradient(120% 90% at 50% 42%,#2A2D33 0%,#1A1C20 62%);display:flex;align-items:center;justify-content:center;animation:spOut .45s ease 1.85s forwards}
+#splash.done,.nosplash #splash{display:none}
+#splash:not(.play){display:none}
+.sp-wrap{width:min(92vw,520px);padding:0 4vw}
+#sp-logo{width:100%;height:auto;overflow:visible;display:block}
+#sp-logo g{transform-box:fill-box;transform-origin:center}
+.sp-sw{animation:spSwoosh .85s cubic-bezier(.2,.7,.2,1) .05s both}
+.sp-sh{animation:spPop .6s cubic-bezier(.2,1.35,.4,1) .15s both}
+.sp-hm{animation:spHelmet .55s cubic-bezier(.2,.9,.3,1) .4s both}
+.sp-bn{animation:spBanner .6s cubic-bezier(.2,.9,.3,1) .85s both}
+@keyframes spSwoosh{from{opacity:0;transform:translateX(-45%)}to{opacity:1;transform:none}}
+@keyframes spPop{from{opacity:0;transform:scale(.78)}to{opacity:1;transform:none}}
+@keyframes spHelmet{from{opacity:0;transform:translateX(-60px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes spBanner{from{opacity:0;filter:blur(8px);transform:scaleX(.78)}to{opacity:1;filter:none;transform:none}}
+@keyframes spOut{to{opacity:0;visibility:hidden}}
+@media (prefers-reduced-motion:reduce){.sp-sw,.sp-sh,.sp-hm,.sp-bn{animation:none}#splash{animation-delay:.9s}}
+details.rules{gap:0!important}
+
+body:has(.center)::before{display:none}
