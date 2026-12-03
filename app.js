@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.9.1
+/* F1 Fantasy League - app v0.9.2
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.9.1';
+const VERSION = '0.9.2';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -59,7 +59,7 @@ const anyAdmin = () => !!S.me && (S.me.is_admin || (S.me.permissions || []).leng
 const AWAY_MS = 20 * 60 * 1000;
 function playSplash() {
   const el = document.getElementById('splash'); if (!el) return;
-  el.classList.remove('done', 'play'); void el.offsetWidth; el.classList.add('play');
+  document.documentElement.classList.remove('nosplash'); el.classList.remove('done', 'play'); void el.offsetWidth; el.classList.add('play');
   clearTimeout(playSplash.t); playSplash.t = setTimeout(() => el.classList.add('done'), 2300);
 }
 function stampActive() { try { localStorage.setItem('lastActive', String(Date.now())); } catch (e) {} }
@@ -363,7 +363,7 @@ function installCard() {
   else if (ios) body = '<div class="small muted">In Safari, tap the <b>Share</b> button (the square with an arrow), then choose <b>Add to Home Screen</b>. Open the app from that icon from now on.</div>';
   else if (android) body = '<div class="small muted">Open your browser menu (the three dots) and tap <b>Install app</b> or <b>Add to Home screen</b>.</div>';
   else body = '<div class="small muted">In Chrome or Edge, click the install icon at the right end of the address bar, or open the browser menu and choose <b>Install F1 Fantasy League</b>.</div>';
-  return `<div class="card plain"><div class="h2">Install the app</div>${body}</div>`;
+  return `<div class="card plain"><div class="h2">Install the app</div>${body}<div class="rowbtns"><button class="btn small ghost" data-act="replaySplash">Replay the opening screen</button></div><div class="small muted">The opening screen plays when you open the app after being away for 20 minutes or more.</div></div>`;
 }
 function profileView() {
   const m = S.me;
@@ -1100,6 +1100,7 @@ const act = {
     if (!confirm('Delete ALL placeholder owners and everything they own (picks, points, payments)? Real accounts are not touched. This can\'t be undone.')) return;
     const r = await run(() => S.sb.rpc('delete_all_placeholders')); if (r) flash(`Deleted ${r.data} placeholders.`, 'ok'); S.chart = null; render();
   },
+  replaySplash() { playSplash(); },
   async installApp() {
     const e = S.installEvt; if (!e) return;
     e.prompt(); try { await e.userChoice; } catch (err) {}
