@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.5.0
+/* F1 Fantasy League - app v0.6.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -337,18 +337,21 @@ async function ownersAdmin() {
     S.season ? S.sb.from('season_owners').select('owner_id').eq('season_id', S.season.id) : Promise.resolve({ data: [] })
   ]);
   for (const r of [pr, inv, so]) if (r.error) throw r.error;
+  S.peopleCache = pr.data;
   const inSeason = new Set(so.data.map(r => r.owner_id));
   const pending = inv.data.filter(i => !i.claimed_by);
   const people = pr.data.map(p => {
     const me = p.user_id === S.me.user_id;
-    const badge = p.is_admin ? '<span class="pill">ADMIN</span>' : (p.permissions || []).length ? '<span class="pill grey">CO-ADMIN</span>' : '';
+    const ph = !!p.is_placeholder;
+    const badge = ph ? '<span class="pill grey">PLACEHOLDER</span>' : p.is_admin ? '<span class="pill">ADMIN</span>' : (p.permissions || []).length ? '<span class="pill grey">CO-ADMIN</span>' : '';
     return `<div class="item"><div class="head"><div><b>${esc(p.display_name)}</b> ${me ? '<span class="muted small">(you)</span>' : ''} ${badge}
         ${p.approved ? '' : '<span class="pill red">BLOCKED / NOT INVITED</span>'}</div></div>
       <div class="rowbtns">
         ${S.season ? `<button class="btn small ${inSeason.has(p.user_id) ? '' : 'ghost'}" data-act="toggleSeason" data-id="${p.user_id}" data-in="${inSeason.has(p.user_id) ? 1 : 0}">${inSeason.has(p.user_id) ? 'In ' + S.season.year + ' ✓' : 'Add to ' + S.season.year}</button>` : ''}
         <button class="btn small ghost" data-act="renameOwner" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Rename</button>
-        ${me ? '' : `<button class="btn small ghost" data-act="toggleApproved" data-id="${p.user_id}" data-ok="${p.approved ? 1 : 0}">${p.approved ? 'Block' : 'Approve'}</button>`}
-        ${S.me.is_admin && !me ? `<button class="btn small ghost" data-act="privileges" data-id="${p.user_id}">Privileges</button>` : ''}
+        ${ph ? `<button class="btn small ghost" data-act="mergePh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Merge into…</button><button class="btn small danger" data-act="delPh" data-id="${p.user_id}" data-name="${esc(p.display_name)}">Delete</button>` : ''}
+        ${me || ph ? '' : `<button class="btn small ghost" data-act="toggleApproved" data-id="${p.user_id}" data-ok="${p.approved ? 1 : 0}">${p.approved ? 'Block' : 'Approve'}</button>`}
+        ${S.me.is_admin && !me && !ph ? `<button class="btn small ghost" data-act="privileges" data-id="${p.user_id}">Privileges</button>` : ''}
       </div></div>`;
   }).join('');
   const pend = pending.map(i => `<div class="item"><div class="head"><div><b>${esc(i.display_name)}</b><div class="muted small">${esc(i.email)} · waiting to sign up${i.season_id ? '' : ''}</div></div>
@@ -361,6 +364,10 @@ async function ownersAdmin() {
         ${S.season ? `<label class="check"><input type="checkbox" name="addSeason" checked> Add to the ${S.season.year} season</label>` : ''}
         <button class="btn" type="submit">Add invite</button></form>
       <div class="rowbtns"><button class="btn small ghost" data-act="shareLink">Share the app link</button></div></div>
+    <div class="card plain"><div class="h2">Placeholder owners</div>
+      <div class="muted small">Stand-in owners for testing or for people who haven't signed up yet. Nobody can sign in as one. Later, use <b>Merge into…</b> to move a placeholder's picks and money into the real person's account, or delete it.</div>
+      <form data-form="addph" style="display:flex;gap:10px;align-items:flex-end"><div class="field" style="flex:1"><label for="ph-n">Name</label><input class="inp" id="ph-n" name="name" placeholder="Aaron Wanamaker" required></div><button class="btn" type="submit">Add</button></form>
+      ${pr.data.some(p => p.is_placeholder) ? '<button class="btn danger" data-act="delAllPh">Delete all placeholders…</button>' : ''}</div>
     ${pending.length ? `<div class="sect"><span class="h2">Waiting to sign up (${pending.length})</span></div><div class="list">${pend}</div>` : ''}
     <div class="sect"><span class="h2">People (${pr.data.length})</span><span class="small muted">${S.season ? inSeason.size + ' in ' + S.season.year : ''}</span></div>
     <div class="list">${people}</div>`;
@@ -835,6 +842,23 @@ const act = {
     await run(() => S.sb.rpc('reopen_race', { p_race_id: +el.dataset.id }), 'Race reopened.'); render();
   },
   closeDlg: closeDialog,
+  mergePh(el) {
+    const reals = (S.peopleCache || []).filter(p => !p.is_placeholder); const first = (el.dataset.name || '').split(' ')[0].toLowerCase();
+    const guess = reals.find(p => p.display_name.toLowerCase().startsWith(first));
+    dialog(`<form data-form="mergeph" data-id="${el.dataset.id}" style="display:flex;flex-direction:column;gap:10px">
+      <div class="h2">Merge ${esc(el.dataset.name)}</div>
+      <div class="muted small">All of this placeholder's picks, points and money move to the real account you choose. The placeholder is then removed. If the real account already has the same pick, theirs is kept.</div>
+      <div class="field"><label for="mg-t">Move everything to</label><select class="inp" id="mg-t" name="to">${reals.map(p => `<option value="${p.user_id}" ${p === guess ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></div>
+      <div class="rowbtns"><button class="btn" type="submit">Merge</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
+  },
+  async delPh(el) {
+    if (!confirm(`Delete the placeholder "${el.dataset.name}" and all of their picks and payments? This can't be undone.`)) return;
+    await run(() => S.sb.rpc('delete_placeholder', { p_placeholder: el.dataset.id }), 'Placeholder deleted.'); render();
+  },
+  async delAllPh() {
+    if (!confirm('Delete ALL placeholder owners and everything they own (picks, points, payments)? Real accounts are not touched. This can\'t be undone.')) return;
+    const r = await run(() => S.sb.rpc('delete_all_placeholders')); if (r) flash(`Deleted ${r.data} placeholders.`, 'ok'); S.chart = null; render();
+  },
   async dismissNotice(el) { await run(() => S.sb.from('app_notices').update({ dismissed: true }).eq('id', el.dataset.id)); render(); },
   addMult() { const g = $('#multgrid'); const n = g.children.length + 1; const last = g.lastElementChild?.querySelector('input')?.value || '1.0'; g.insertAdjacentHTML('beforeend', multCell(n, last)); $('#multcount').textContent = n + ' rows'; },
   delMult() { const g = $('#multgrid'); if (g.children.length <= 1) return; g.lastElementChild.remove(); $('#multcount').textContent = g.children.length + ' rows'; },
@@ -984,6 +1008,13 @@ const forms = {
     if (mode === 'refund') await run(() => S.sb.rpc('cancel_season', { p_season_id: sid }), 'Season cancelled. The money went back to the owners.');
     else await run(() => S.sb.from('races').update({ status: 'cancelled', pot_pct: 0 }).eq('season_id', sid).in('status', ['scheduled', 'open', 'locked', 'results_pending']), 'Season cancelled.');
     closeDialog(); S.pc = null; render();
+  },
+  async addph(f) {
+    await run(() => S.sb.rpc('create_placeholder_owner', { p_name: new FormData(f).get('name'), p_season_id: S.season?.id ?? null }), 'Placeholder added.'); render();
+  },
+  async mergeph(f) {
+    await run(() => S.sb.rpc('merge_placeholder', { p_placeholder: f.dataset.id, p_real: new FormData(f).get('to') }), 'Merged. Everything moved to the real account.');
+    closeDialog(); S.chart = null; render();
   },
   async savegrid(f) {
     const ids = new FormData(f).getAll('d').map(Number); const s = S.season;
