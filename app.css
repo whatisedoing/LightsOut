@@ -140,3 +140,9 @@ details>summary::-webkit-details-marker{display:none}
 .grip{display:flex;align-items:center;justify-content:center;width:34px;height:40px;margin-left:-8px;color:var(--mute);touch-action:none;cursor:grab;font-size:18px;user-select:none;-webkit-user-select:none}
 .grip svg{width:16px;height:16px;fill:currentColor}
 [data-sortable]{touch-action:pan-y}
+
+.chev{display:inline-block;transition:transform .15s}
+details[open]>summary .chev{transform:rotate(180deg)}
+summary::-webkit-details-marker{display:none}
+
+.pr{column-gap:5px;padding:0 8px}

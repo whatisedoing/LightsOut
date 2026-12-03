@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.6.0
+/* F1 Fantasy League - app v0.6.1
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -502,13 +502,13 @@ async function picksView() {
   if (!S.pc || S.pc.raceId !== race.id || S.pcStale) { S.pc = await loadSheet(race); S.sel = [...S.pc.mine]; S.pcStale = false; }
   const sel = locked ? S.pc.mine : S.sel, ended = S.pc.ended;
   const byRank = Object.fromEntries(S.pc.rows.map(r => [r.row_rank, r]));
-  const cols = ended ? '26px minmax(0,1fr) 34px 44px 40px 44px' : '26px minmax(0,1fr) 36px 48px 42px';
+  const cols = ended ? '20px minmax(0,1fr) 26px 40px 30px 38px' : '26px minmax(0,1fr) 36px 48px 42px';
   const colHead = `<div class="eyebrow" style="display:grid;grid-template-columns:${cols};column-gap:6px;padding:0 10px"><span>Row</span><span>Driver</span><span style="text-align:right">FIA</span><span style="text-align:right">Season</span><span style="text-align:right">×</span>${ended ? '<span style="text-align:right">Race</span>' : ''}</div>`;
   const rows = S.pc.rows.map((r, i) => {
     const on = sel.includes(r.row_rank), tag = locked ? 'div' : 'button';
     return `<${tag} ${locked ? '' : `type="button" data-act="togglePick" data-row="${r.row_rank}" aria-pressed="${on}"`} class="pr${on ? ' sel' : ''}" style="grid-template-columns:${cols};cursor:${locked ? 'default' : 'pointer'};background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
       <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>
-      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(r.drivers?.team)}<span class="nm" style="min-width:0">${esc(dn(r.drivers))}</span></span>
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(r.drivers?.team)}<span class="nm" style="min-width:0;font-size:${ended ? 13 : 14}px">${esc(dn(r.drivers))}</span></span>
       <span class="n muted">${fmtPts(r.fia)}</span><span class="n">${fmtPts(r.season)}</span>
       <span class="n" style="font-weight:700;color:${on ? 'var(--amber)' : 'var(--text)'}">${Number(r.multiplier).toFixed(1)}</span>${ended ? `<span class="n" style="color:${r.here > 0 ? 'var(--green)' : 'var(--mute)'}">${fmtPts(r.here)}</span>` : ''}</${tag}>`;
   }).join('');
@@ -523,9 +523,19 @@ async function picksView() {
     const all = await S.sb.from('picks').select('owner_id,row_rank,profiles(display_name)').eq('race_id', race.id);
     if (!all.error && all.data.length) {
       const g = {}; all.data.forEach(p => { (g[p.owner_id] ||= { name: p.profiles?.display_name || '?', rows: [] }).rows.push(p.row_rank); });
-      everyone = `<div class="sect"><span class="h2">Everyone's picks</span></div><div class="list">${Object.entries(g).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, o]) =>
-        `<div class="tr${id === S.me.user_id ? ' you' : ''}" style="grid-template-columns:1fr;padding:8px 12px;gap:2px"><span class="nm" style="white-space:normal">${esc(o.name)}${id === S.me.user_id ? '<span class="tag">YOU</span>' : ''}</span>
-        <span class="small muted">${o.rows.sort((a, b) => a - b).map(r => esc(dn(byRank[r]?.drivers)) + ' (×' + Number(byRank[r]?.multiplier).toFixed(1) + ')').join(' · ')}</span></div>`).join('')}</div>`;
+      const ended2 = S.pc.ended;
+      const items = Object.entries(g).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, o], i) => {
+        const you = id === S.me.user_id, rws = o.rows.sort((a, b) => a - b).map(r => byRank[r]).filter(Boolean);
+        const total = rws.reduce((a, r) => a + (ended2 ? Number(r.here) : 0), 0);
+        return `<details class="tr${you ? ' you' : ''}" style="display:block;padding:0;${you ? '' : `background:${i % 2 ? 'var(--row2)' : 'var(--row)'}`}">
+          <summary style="display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center;min-height:42px;padding:0 10px;cursor:pointer;list-style:none">
+            <span class="nm">${esc(o.name)}${you ? '<span class="tag">YOU</span>' : ''}</span>
+            <span class="mono small muted" style="display:flex;gap:8px;align-items:center">${rws.map(r => `<span style="display:inline-flex;align-items:center;gap:4px"><i style="display:block;width:3px;height:12px;border-radius:2px;background:${teamColor(r.drivers?.team)}"></i>${esc(r.drivers?.code || '?')}</span>`).join('')}<span class="chev" aria-hidden="true">▾</span></span></summary>
+          <div style="padding:2px 10px 10px;display:flex;flex-direction:column;gap:6px">${rws.map(r => `<div style="display:flex;align-items:center;gap:9px">${tbar(r.drivers?.team)}
+            <div style="flex:1;min-width:0"><div class="nm" style="font-size:13px">${esc(dn(r.drivers))}</div><div class="small muted">row ${r.row_rank} · × ${Number(r.multiplier).toFixed(1)}</div></div>
+            ${ended2 ? `<span class="mono" style="font-weight:700">${fmtPts(r.here)}</span>` : ''}</div>`).join('')}
+            ${ended2 ? `<div class="small muted" style="text-align:right">${fmtPts(total)} pts from picks</div>` : ''}</div></details>`; }).join('');
+      everyone = `<div class="sect"><span class="h2">Everyone's picks</span><span class="small muted">tap a row for details</span></div><div class="list">${items}</div>`;
     }
   }
   const title = locked ? (raceEnded(race) ? 'Selection sheet and points' : 'Picks are locked') : `Pick ${need} Drivers`;
@@ -704,7 +714,28 @@ async function raceView() {
   const bonus = Object.fromEntries(ps.data.map(x => [x.owner_id, Number(x.bonus_points)]));
   const picksBy = {}; pk.data.forEach(p => (picksBy[p.owner_id] ||= []).push(p.row_rank));
   const top = sc.data.filter(x => x.status === 'classified').sort((a, b) => a.finish_position - b.finish_position).slice(0, 6);
-  const best = sc.data.filter(x => x.row_rank).sort((a, b) => Number(b.driver_points) - Number(a.driver_points))[0];
+  const chip = (lead, d, tail) => `<span style="display:inline-flex;align-items:center;gap:5px"><b>${lead}</b><i style="display:block;width:3px;height:12px;border-radius:2px;background:${teamColor(d?.team)}"></i>${esc(d?.code || '?')}${tail ? ` <span class="muted">${tail}</span>` : ''}</span>`;
+  const posLabel = x => x.status && x.status !== 'classified' ? STATUS_LABEL[x.status] : 'P' + x.finish_position;
+  const byFinish = [...sc.data].sort((a, b) => a.finish_position - b.finish_position || a.driver_id - b.driver_id);
+  const byPoints = [...sc.data].sort((a, b) => Number(b.driver_points) - Number(a.driver_points) || a.finish_position - b.finish_position);
+  const toggleCard = (title, chipsHtml, listHtml, hint) => `<details class="card plain" style="padding:10px 12px;gap:6px"><summary style="cursor:pointer;list-style:none;display:flex;flex-direction:column;gap:6px">
+      <span class="split" style="align-items:center"><span class="eyebrow">${title}</span><span class="small muted">${hint} <span class="chev" aria-hidden="true">▾</span></span></span>
+      <span style="display:flex;gap:12px;flex-wrap:wrap" class="mono small">${chipsHtml}</span></summary>
+      <div class="list" style="margin-top:6px">${listHtml}</div></details>`;
+  const finishersCard = toggleCard('Top finishers',
+    byFinish.filter(x => x.status === 'classified').slice(0, 6).map(x => chip(x.finish_position, drv[x.driver_id])).join(''),
+    byFinish.map((x, i) => { const d = drv[x.driver_id]; const pts = Number(x.driver_points);
+      return `<div class="tr" style="grid-template-columns:40px minmax(0,1fr) auto;min-height:40px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><span class="mono small muted">${esc(posLabel(x))}</span>
+        <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(d?.team)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d?.code || '')}</span>
+        <div class="small muted">${x.row_rank ? 'row ' + x.row_rank + ' · × ' + Number(x.multiplier).toFixed(1) : 'not on the sheet'}</div></span></span>
+        <span class="num" style="font-weight:700;color:${pts > 0 ? 'var(--text)' : 'var(--mute)'}">${fmtPts(pts)}</span></div>`; }).join(''), 'full grid');
+  const scorersCard = toggleCard('Top scorers',
+    byPoints.filter(x => Number(x.driver_points) > 0).slice(0, 6).map(x => chip(fmtPts(x.driver_points), drv[x.driver_id])).join('') || '<span class="muted">nobody scored</span>',
+    byPoints.map((x, i) => { const d = drv[x.driver_id]; const pts = Number(x.driver_points);
+      return `<div class="tr" style="grid-template-columns:30px minmax(0,1fr) auto;min-height:40px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><span class="mono small muted">${i + 1}</span>
+        <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(d?.team)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d?.code || '')}</span>
+        <div class="small muted">${esc(posLabel(x))} · ${fmtPts(x.base_points)} pts${x.row_rank ? ' × ' + Number(x.multiplier).toFixed(1) : ''}</div></span></span>
+        <span class="num" style="font-weight:700;color:${pts > 0 ? 'var(--green)' : 'var(--mute)'}">${fmtPts(pts)}</span></div>`; }).join(''), 'all drivers');
   const owners = [...rp.data].sort((a, b) => Number(b.points) - Number(a.points) || a.display_name.localeCompare(b.display_name));
   const pot = Number(owners[0]?.race_pot || 0), totalPts = Number(owners[0]?.all_owner_points || 0);
   const mine = owners.find(o => o.owner_id === S.me.user_id);
@@ -722,8 +753,8 @@ async function raceView() {
       <div class="split"><div class="big" style="font-size:36px">${esc(shortName(race.name))}</div><div style="text-align:right"><div class="eyebrow">Pot · ${totalPts.toFixed(1)} pts</div><div class="mono" style="font-weight:700;font-size:24px">${money(pot)}</div></div></div></div>
     ${race.status === 'results_pending' ? '<div class="msg">These results are provisional until the admin finalizes the race. Payouts can still change.</div>' : ''}
     ${mine ? `<div class="card" style="border-top-color:var(--amber)"><div class="split" style="align-items:center"><div><div class="eyebrow">Your race</div><div class="small muted">${Number(mine.points).toFixed(1)} points</div></div><div class="mono" style="font-size:26px;font-weight:700">${money(mine.payout)}</div></div></div>` : ''}
-    <div class="card plain" style="padding:10px 12px;gap:6px"><div class="eyebrow">Top finishers</div><div style="display:flex;gap:12px;flex-wrap:wrap" class="mono small">${top.map(t => `<span style="display:inline-flex;align-items:center;gap:5px"><b>${t.finish_position}</b><i style="display:block;width:3px;height:12px;border-radius:2px;background:${teamColor(drv[t.driver_id]?.team)}"></i>${esc(drv[t.driver_id]?.code || '?')}</span>`).join('')}</div>
-      ${best && Number(best.driver_points) > 0 ? `<div class="small" style="color:var(--purple)">Best pick this race: ${esc(dn(drv[best.driver_id]))} · ${Number(best.driver_points).toFixed(1)} pts (row ${best.row_rank})</div>` : ''}</div>
+    ${finishersCard}
+    ${scorersCard}
     <div class="sect"><span class="h2">Owners this race</span><span class="small muted">tap a row for details</span></div>
     <div class="list">${list || '<div class="muted" style="padding:8px 4px">No picks were made for this race.</div>'}</div>`;
 }
