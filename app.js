@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.10.0
+/* F1 Fantasy League - app v0.10.1
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.10.0';
+const VERSION = '0.10.1';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -622,7 +622,7 @@ function hsUrl(d) {
 }
 const tface = (d, size = 30) => {
   const u = hsUrl(d), c = teamColor(d?.team);
-  if (!u) return tface(d);
+  if (!u) return tbar(d?.team);
   return `<span class="face" style="width:${size}px;height:${size}px;--tc:${c}"><img class="face-img" src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></span>`;
 };
 document.addEventListener('error', e => {
