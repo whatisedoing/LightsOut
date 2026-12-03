@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.4.0
+/* F1 Fantasy League - app v0.5.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -236,6 +236,12 @@ async function homeView() {
       <a class="btn" href="#/picks">${open ? 'Edit your picks' : 'Picks open when the sheet is published'}</a></div>`;
   } else card = `<div class="card plain"><div class="h2">${S.races.length ? 'Season complete' : 'No races yet'}</div><div class="muted">${S.races.length ? 'All races are finished.' : 'The schedule has not been added yet.'}</div></div>`;
   buildChart(tot.data || [], rp.data);
+  let notices = '';
+  if (anyAdmin()) {
+    const nt = await S.sb.from('app_notices').select('id,text,kind').eq('dismissed', false).order('at');
+    if (!nt.error && nt.data.length) notices = nt.data.map(n => `<div class="card" style="border-top-color:var(--green)"><div class="eyebrow">Heads up · admin</div><div>${esc(n.text)}</div>
+      <div class="rowbtns"><a class="btn small" href="#/admin/${n.kind === 'drivers' ? 'grid' : 'schedule'}">Open it</a><button class="btn small ghost" data-act="dismissNotice" data-id="${n.id}">Dismiss</button></div></div>`).join('');
+  }
   const rows = (tot.data || []).map((t, i) => {
     const you = t.owner_id === S.me.user_id; const g = gains[t.owner_id] ?? 0;
     const col = lastRound === 0 ? '' : (best !== null && g === best && g > 0) ? 'var(--purple)' : g > avg ? 'var(--green)' : 'var(--mute)';
@@ -243,7 +249,7 @@ async function homeView() {
       <span class="nm">${esc(t.display_name)}${you ? '<span class="tag">YOU</span>' : ''}</span>
       <span class="num">${money(t.earned)}</span><span class="num" style="font-size:12px;color:${col}">${lastRound ? '+' + g.toFixed(2) : ''}</span></div>`;
   }).join('');
-  return `${card}
+  return `${notices}${card}
     <div class="sect"><span class="h2">Season standings</span><span class="mono small muted">${lastRound ? 'AFTER R' + lastRound : 'NO RACES YET'} · $ EARNED</span></div>
     <div class="list">${rows || '<div class="muted" style="padding:12px 4px">No owners in this season yet.</div>'}</div>
     ${S.chart && S.chart.rounds.length ? `<div class="sect"><span class="h2">Race by race</span><span class="mono small muted">CUMULATIVE $ · BY RACE #</span></div>
@@ -377,6 +383,14 @@ async function seasonAdmin() {
   const mults = (s.multipliers && s.multipliers.length) ? s.multipliers : [];
   await loadRaces();
   const unplayed = S.races.filter(r => ['scheduled', 'open', 'locked', 'results_pending'].includes(r.status));
+  const lg = await S.sb.from('audit_log').select('at,op,row_data').eq('table_name', 'automation').order('id', { ascending: false }).limit(8);
+  const OPS = { results_loaded: 'Race results loaded', standings_loaded: 'FIA standings loaded', sheet_published: 'Next sheet published', error: 'Problem', pot_redistributed: 'Pot moved' };
+  const roundOf = id => S.races.find(r => r.id === id)?.round;
+  const autopilot = lg.error ? '' : `<div class="card plain"><div class="h2">Autopilot</div>
+      <div class="muted small">Every 10 minutes the database locks races at their deadline, loads results and FIA standings after each race, and publishes the next sheet. Latest activity:</div>
+      ${lg.data.length ? lg.data.map(e => { const d = e.row_data || {}; const rd = roundOf(d.race_id) ?? d.round ?? d.after_round;
+        return `<div class="small" style="display:flex;gap:8px;justify-content:space-between"><span style="${e.op === 'error' ? 'color:var(--danger)' : ''}">${esc(OPS[e.op] || e.op)}${rd ? ' · R' + esc(rd) : ''}${e.op === 'error' ? ' · ' + esc(d.error || '') : ''}</span><span class="mono muted" style="white-space:nowrap">${esc(fmt(e.at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span></div>`; }).join('')
+        : '<div class="small muted">Nothing yet. It starts working once a race has been played.</div>'}</div>`;
   return `<div class="card plain"><div class="h2">${s.year} season settings</div>
     <form data-form="season" style="display:flex;flex-direction:column;gap:14px">
       <div class="frow"><div class="field"><label for="s-buy">Buy-in ($)</label><input class="inp s4" id="s-buy" name="buy_in" type="number" step="0.01" inputmode="decimal" value="${s.buy_in}"></div>
@@ -396,6 +410,7 @@ async function seasonAdmin() {
     <div class="card plain"><div class="h2">Race pots</div><div class="muted small">${esc(potTxt)}</div>
       <div class="muted small">Pots are shared out at random between the min and max, then add up to exactly 100%. Only races that haven't started are changed.</div>
       <button class="btn ghost" data-act="genPots">${pot ? 'Re-roll the race pots' : 'Generate the race pots'}</button></div>
+    ${autopilot}
     ${create}
     ${unplayed.length ? `<div class="card plain"><div class="h2">Cancel the season</div><div class="muted small">Stops every race that hasn't been finalized. You'll be asked what happens to the money in those pots.</div>
       <button class="btn danger" data-act="cancelSeason">Cancel ${s.year} season…</button></div>` : ''}`;
@@ -820,6 +835,7 @@ const act = {
     await run(() => S.sb.rpc('reopen_race', { p_race_id: +el.dataset.id }), 'Race reopened.'); render();
   },
   closeDlg: closeDialog,
+  async dismissNotice(el) { await run(() => S.sb.from('app_notices').update({ dismissed: true }).eq('id', el.dataset.id)); render(); },
   addMult() { const g = $('#multgrid'); const n = g.children.length + 1; const last = g.lastElementChild?.querySelector('input')?.value || '1.0'; g.insertAdjacentHTML('beforeend', multCell(n, last)); $('#multcount').textContent = n + ' rows'; },
   delMult() { const g = $('#multgrid'); if (g.children.length <= 1) return; g.lastElementChild.remove(); $('#multcount').textContent = g.children.length + ' rows'; },
   editDriver(el) {
