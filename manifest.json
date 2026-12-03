@@ -1,18 +1,13 @@
 {
- "id": "./",
  "name": "F1 Fantasy League",
  "short_name": "F1 League",
  "description": "Weekly picks, standings and money for our F1 Fantasy League.",
+ "lang": "en",
  "start_url": "./",
  "scope": "./",
  "display": "standalone",
- "orientation": "portrait",
  "background_color": "#1A1C20",
  "theme_color": "#1A1C20",
- "categories": [
-  "sports",
-  "games"
- ],
  "icons": [
   {
    "src": "icons/icon-192.png",
@@ -31,30 +26,6 @@
    "sizes": "512x512",
    "type": "image/png",
    "purpose": "maskable"
-  }
- ],
- "shortcuts": [
-  {
-   "name": "Make my picks",
-   "short_name": "Picks",
-   "url": "./#/picks",
-   "icons": [
-    {
-     "src": "icons/icon-192.png",
-     "sizes": "192x192"
-    }
-   ]
-  },
-  {
-   "name": "Money",
-   "short_name": "Money",
-   "url": "./#/money",
-   "icons": [
-    {
-     "src": "icons/icon-192.png",
-     "sizes": "192x192"
-    }
-   ]
   }
  ]
 }

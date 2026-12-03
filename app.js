@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.9.0
+/* F1 Fantasy League - app v0.9.1
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -180,12 +180,12 @@ async function render() {
     else if (S.tab === 'race') body = await raceView();
     else if (S.tab === 'rules') body = await rulesView();
     else body = await moneyView();
-    const tabs = [['home', 'Standings'], ['picks', 'Picks'], ['race', 'Race'], ['money', 'Money'], ['rules', 'Rules']];
+    const tabs = [['home', 'Standings'], ['picks', 'Picks'], ['race', 'Race'], ['money', 'Money']];
     if (anyAdmin()) tabs.push(['admin', 'Admin']);
     app.innerHTML = `
       <div class="top"><div style="display:flex;align-items:center;gap:6px;min-width:0">
           <button class="iconbtn" data-act="menu" aria-label="Menu and seasons"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-          <div class="brand"><img class="mark" src="icons/mark.svg" alt="" width="26" height="31">F1 League</div>
+          <div class="brand"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">F1 League</div>
           ${S.season ? `<button class="seasonpill" data-act="menu" aria-label="Switch season">${S.season.year} <span aria-hidden="true">▾</span></button>` : ''}</div>
         <div style="display:flex;align-items:center;gap:2px"><span class="ver">v${VERSION}</span>
         <a class="iconbtn" href="#/profile" aria-label="Profile and settings"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">${icons.gear}</svg></a></div></div>
@@ -202,7 +202,7 @@ const soon = title => `<div class="card plain"><div class="h2">${esc(title)}</di
 function authView(app, mode = 'in') {
   const create = mode === 'create';
   app.innerHTML = `<div class="center">
-    <div class="authlogo"><img src="icons/logo.svg" alt="F1 Fantasy League" width="230" height="175"></div>
+    <div class="authlogo"><img src="icons/logo.png" alt="F1 Fantasy League" width="230" height="155"></div>
     <div class="seg" role="tablist"><a href="#" data-act="authmode" data-mode="in" class="${create ? '' : 'on'}">Sign in</a><a href="#" data-act="authmode" data-mode="create" class="${create ? 'on' : ''}">Create account</a></div>
     ${flashHtml()}
     <form data-form="${create ? 'signup' : 'signin'}" style="display:flex;flex-direction:column;gap:12px">
@@ -222,7 +222,7 @@ function recoveryView(app) {
       <button class="btn" type="submit">Save password</button></form></div>`;
 }
 function pendingView(app) {
-  app.innerHTML = `<div class="center"><div class="authlogo"><img src="icons/logo.svg" alt="F1 Fantasy League" width="230" height="175"></div>
+  app.innerHTML = `<div class="center"><div class="authlogo"><img src="icons/logo.png" alt="F1 Fantasy League" width="230" height="155"></div>
     <div class="card plain"><div class="h2">Not invited yet</div>
     <div class="muted">You're signed in as ${esc(S.session.user.email)}, but this email isn't on the owner list. Ask the admin to invite this address, then reopen the app.</div>
     <button class="btn" data-act="reload">Check again</button><button class="btn ghost" data-act="signout">Sign out</button></div>
@@ -1207,16 +1207,18 @@ const act = {
       const ids = new Set((so.data || []).map(x => x.season_id)); const sub = S.seasons.filter(x => ids.has(x.id) || x.id === S.season?.id); if (sub.length) mine = sub;
     }
     dr.innerHTML = `<div class="scrim" data-act="closeMenu"></div><aside role="dialog" aria-label="Menu">
-      <div class="brand" style="margin:0 0 10px 4px"><img class="mark" src="icons/mark.svg" alt="" width="26" height="31">F1 League</div>
+      <div class="brand" style="margin:0 0 10px 4px"><img class="mark" src="icons/mark.png" alt="" width="26" height="31">F1 League</div>
       <div class="eyebrow" style="padding:4px 4px 2px">Seasons</div>
       ${mine.map(x => `<button class="dritem${x.id === S.season?.id ? ' on' : ''}" data-act="pickSeason" data-id="${x.id}"><span>${x.year} season</span><small>${x.id === S.season?.id ? 'viewing' : ''}</small></button>`).join('') || '<div class="muted small" style="padding:6px 4px">No seasons yet.</div>'}
       <div style="flex:1"></div>
+      <button class="dritem" data-act="goRules">League rules</button>
       <button class="dritem" data-act="goProfile">Profile &amp; settings</button>
       <button class="dritem" data-act="signout">Sign out</button>
       <div class="ver" style="padding:6px 4px 0">App version v${VERSION}</div></aside>`;
     dr.hidden = false;
   },
   goProfile() { act.closeMenu(); location.hash = '#/profile'; },
+  goRules() { act.closeMenu(); location.hash = '#/rules'; },
   closeMenu() { const dr = $('#drawer'); dr.hidden = true; dr.innerHTML = ''; },
   async pickSeason(el) {
     act.closeMenu(); const x = S.seasons.find(v => v.id === +el.dataset.id); if (!x) return;

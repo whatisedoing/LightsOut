@@ -1,5 +1,5 @@
 // Keeps the app installable and quick to open. Always asks the network first, so updates show up right away.
-const CACHE = 'f1league-0.9.0';
+const CACHE = 'f1league-0.9.1';
 self.addEventListener('install', e => { self.skipWaiting(); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
