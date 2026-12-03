@@ -162,12 +162,14 @@ details.rules .rbody{display:flex;flex-direction:column;gap:10px;font-size:15px;
 details.rules .rbody p{margin:0}
 
 /* opening screen */
-#splash{position:fixed;inset:0;z-index:9999;background:radial-gradient(120% 90% at 50% 42%,#2A2D33 0%,#1A1C20 62%);display:flex;align-items:center;justify-content:center;animation:spOut .45s ease 1.85s forwards}
+#splash{position:fixed;inset:0;overflow:hidden;z-index:9999;background:radial-gradient(120% 90% at 50% 42%,#2A2D33 0%,#1A1C20 62%);display:flex;align-items:center;justify-content:center;transition:opacity .5s ease}
+#splash.out{opacity:0;pointer-events:none}
 #splash.done,.nosplash #splash{display:none}
 #splash:not(.play){display:none}
-.sp-wrap{position:relative;width:min(88vw,460px)}
+.sp-wrap{position:relative;width:min(128vw,900px);flex:none;animation:spBreath 2.6s ease-in-out 1.2s infinite alternate}
+@keyframes spBreath{to{transform:scale(1.025)}}
 #sp-logo{width:100%;height:auto;display:block;animation:spLogo .8s cubic-bezier(.2,1.3,.4,1) .1s both}
-.sp-shine{position:absolute;inset:0;-webkit-mask:url(icons/logo.png) center/100% 100% no-repeat;mask:url(icons/logo.png) center/100% 100% no-repeat;background:linear-gradient(105deg,transparent 42%,rgba(255,241,214,.7) 50%,transparent 58%) 130% 0/260% 100% no-repeat;animation:spShine .9s ease-out 1s both}
+.sp-shine{position:absolute;inset:0;-webkit-mask:url(icons/logo.png) center/100% 100% no-repeat;mask:url(icons/logo.png) center/100% 100% no-repeat;background:linear-gradient(105deg,transparent 42%,rgba(255,241,214,.7) 50%,transparent 58%) 130% 0/260% 100% no-repeat;animation:spShine .9s ease-out 1.1s both}
 @keyframes spLogo{from{opacity:0;transform:scale(.8);filter:blur(10px)}to{opacity:1;transform:none;filter:none}}
 @keyframes spShine{from{background-position:130% 0}to{background-position:-30% 0}}
 @keyframes spOut{to{opacity:0;visibility:hidden}}
@@ -175,3 +177,6 @@ details.rules .rbody p{margin:0}
 details.rules{gap:0!important}
 
 body:has(.center)::before{display:none}
+
+.spin .pulse{animation:spPulse 1.2s ease-in-out infinite alternate}
+@keyframes spPulse{from{opacity:.45;transform:scale(.94)}to{opacity:1;transform:scale(1.04)}}

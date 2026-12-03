@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.9.2
+/* F1 Fantasy League - app v0.9.3
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.9.2';
+const VERSION = '0.9.3';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -57,15 +57,11 @@ const anyAdmin = () => !!S.me && (S.me.is_admin || (S.me.permissions || []).leng
 
 /* ---------- opening screen (shows when you come back after a while) ---------- */
 const AWAY_MS = 20 * 60 * 1000;
-function playSplash() {
-  const el = document.getElementById('splash'); if (!el) return;
-  document.documentElement.classList.remove('nosplash'); el.classList.remove('done', 'play'); void el.offsetWidth; el.classList.add('play');
-  clearTimeout(playSplash.t); playSplash.t = setTimeout(() => el.classList.add('done'), 2300);
-}
+function playSplash() { if (window.splashPlay) window.splashPlay(); }
 function stampActive() { try { localStorage.setItem('lastActive', String(Date.now())); } catch (e) {} }
 function initSplash() {
   const el = document.getElementById('splash');
-  if (el) { el.addEventListener('click', () => el.classList.add('done')); if (!el.classList.contains('done')) playSplash.t = setTimeout(() => el.classList.add('done'), 2300); }
+  if (el) el.addEventListener('click', () => el.classList.add('done'));
   stampActive(); setInterval(stampActive, 30000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { stampActive(); return; }
@@ -130,6 +126,7 @@ async function boot() {
   parseHash(); await render();
   setInterval(tick, 30000);
   initSplash();
+  if (window.splashReady) window.splashReady();
 }
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');

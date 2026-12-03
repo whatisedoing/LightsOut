@@ -15,16 +15,26 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="app.css?v=0.9.2">
+<link rel="stylesheet" href="app.css?v=0.9.3">
 </head>
 <body>
 <div id="splash" class="play" aria-hidden="true"><div class="sp-wrap"><img id="sp-logo" src="icons/logo.png" alt="" width="800" height="538"><div class="sp-shine"></div></div></div>
-<div id="app"><div class="spin">Loading…</div></div>
+<script>
+/* Opening screen: stays for at least 3.3 s AND until the app has finished loading, then fades out. */
+(function(){var st={min:false,ready:false,out:false,t:0};
+function el(){return document.getElementById("splash")}
+function check(){var e=el();if(!e||st.out||!st.min||!st.ready)return;st.out=true;e.classList.add("out");setTimeout(function(){e.classList.add("done")},520)}
+window.splashReady=function(){st.ready=true;check()};
+window.splashPlay=function(){var e=el();if(!e)return;document.documentElement.classList.remove("nosplash");clearTimeout(st.t);st.min=false;st.out=false;st.ready=true;e.classList.remove("done","out","play");void e.offsetWidth;e.classList.add("play");st.t=setTimeout(function(){st.min=true;check()},3300)};
+st.t=setTimeout(function(){st.min=true;check()},3300);
+setTimeout(function(){st.ready=true;check()},9000);
+})();
+</script>
+<div id="app"><div class="spin"><img class="pulse" src="icons/mark.png" alt="" width="56" height="66"></div></div>
 <dialog id="dlg"></dialog>
 <div id="drawer" class="drawer" hidden></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="config.js"></script>
-<script>setTimeout(function(){var s=document.getElementById("splash");if(s)s.className="done"},3200)</script>
-<script src="app.js?v=0.9.2"></script>
+<script src="app.js?v=0.9.3"></script>
 </body>
 </html>
