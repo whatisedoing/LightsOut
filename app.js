@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.9.3
+/* F1 Fantasy League - app v0.10.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.9.3';
+const VERSION = '0.10.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -131,7 +131,7 @@ async function boot() {
 function parseHash() {
   const h = (location.hash || '#/home').replace('#/', '').split('/');
   S.tab = ['home', 'picks', 'race', 'money', 'rules', 'admin', 'profile'].includes(h[0]) ? h[0] : 'home';
-  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts'].includes(h[1])) S.adminTab = h[1];
+  if (h[0] === 'admin' && ['owners', 'season', 'schedule', 'grid', 'sheets', 'picks', 'results', 'alerts', 'backup'].includes(h[1])) S.adminTab = h[1];
 }
 function tick() { document.querySelectorAll('[data-deadline]').forEach(el => el.textContent = countdown(el.dataset.deadline)); }
 
@@ -139,6 +139,12 @@ async function loadMe() {
   const { data, error } = await S.sb.from('profiles').select('*').eq('user_id', S.session.user.id).maybeSingle();
   if (error) throw error;
   S.me = data;
+  await loadHs();
+}
+async function loadHs() {
+  const { data } = await S.sb.from('app_meta').select('value').eq('key', 'headshot_pattern').maybeSingle();
+  S.hsPattern = (data?.value || '').trim();
+  if (S.me?.is_admin) { const b = await S.sb.from('app_meta').select('value').eq('key', 'last_backup').maybeSingle(); S.lastBackup = b.data?.value || null; }
 }
 async function loadSeason(force) {
   if (S.season && !force) return;
@@ -380,9 +386,76 @@ function profileView() {
 /* ---------- admin ---------- */
 async function adminView() {
   const t = S.adminTab;
-  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results'], ['alerts', 'Alerts']].map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
-  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : t === 'alerts' ? await alertsAdmin() : await scheduleAdmin();
-  return seg + body;
+  const seg = `<div class="seg" style="gap:2px">${[['owners', 'Owners'], ['season', 'Season'], ['schedule', 'Races'], ['grid', 'Grid'], ['sheets', 'Multipliers'], ['picks', 'Picks'], ['results', 'Results'], ['alerts', 'Alerts']].concat(S.me.is_admin ? [['backup', 'Backup']] : []).map(([k, l]) => `<a href="#/admin/${k}" class="${t === k ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+  const body = t === 'owners' ? await ownersAdmin() : t === 'season' ? await seasonAdmin() : t === 'grid' ? await gridAdmin() : t === 'sheets' ? await sheetsAdmin() : t === 'picks' ? await picksAdmin() : t === 'results' ? await resultsAdmin() : t === 'alerts' ? await alertsAdmin() : t === 'backup' ? await backupAdmin() : await scheduleAdmin();
+  const stale = S.me.is_admin && t !== 'backup' && (!S.lastBackup || (Date.now() - new Date(S.lastBackup)) > 14 * 864e5);
+  const nudge = stale ? `<a href="#/admin/backup" class="msg" style="display:block;text-decoration:none;color:var(--text)">${S.lastBackup ? 'No backup for over 2 weeks.' : 'No backup has been downloaded yet.'} <b>Back up now →</b></a>` : '';
+  return seg + nudge + body;
+}
+
+// ---- Backup tab
+async function restoreChosen(inp) {
+  const file = inp.files && inp.files[0]; inp.value = ''; if (!file) return;
+  let j; try { j = JSON.parse(await file.text()); } catch (e) { flash('That file is not a league backup.', 'err'); return; }
+  if (!j || j.app !== 'f1-fantasy-league' || !j.tables) { flash('That file is not a league backup.', 'err'); return; }
+  S.restoreData = j;
+  const t = j.tables, n = k => (t[k] || []).length, yrs = (t.seasons || []).map(x => x.year).join(', ') || '—';
+  dialog(`<form data-form="restore" style="display:flex;flex-direction:column;gap:10px">
+    <div class="h2">Restore this backup?</div>
+    <div class="msg">Made ${esc(new Date(j.exported_at).toLocaleString())} · seasons ${esc(yrs)} · ${n('races')} races · ${n('picks')} picks · ${n('payments')} payments · ${n('profiles')} people</div>
+    <div class="msg err" style="color:var(--text)">Everything currently in the league will be <b>replaced</b>. A safety copy of today's data downloads first.</div>
+    <div class="field"><label for="rs-c">Type RESTORE to confirm</label><input class="inp" id="rs-c" name="confirm" autocomplete="off" autocapitalize="characters"></div>
+    <div class="rowbtns"><button class="btn" type="submit" style="background:var(--danger)">Restore</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
+}
+const CSV_TABLES = ['drivers', 'seasons', 'season_scoring', 'season_owners', 'races', 'race_entries', 'sheet_rows', 'picks', 'results', 'fia_standings', 'driver_replacements', 'payments', 'season_adjustments', 'invites', 'profiles'];
+function saveBlob(name, blob) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+}
+const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
+function csvCell(v) { if (v === null || v === undefined) return ''; if (typeof v === 'object') v = JSON.stringify(v); v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+function toCsv(rows) {
+  if (!rows || !rows.length) return '';
+  const cols = [...rows.reduce((a, r) => { Object.keys(r).forEach(k => a.add(k)); return a; }, new Set())];
+  return '\ufeff' + [cols.join(','), ...rows.map(r => cols.map(c => csvCell(r[c])).join(','))].join('\r\n');
+}
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function makeZip(files) {   // files: [{name, text}] -> Blob (stored, no compression)
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  const d = new Date(), dt = ((d.getFullYear() - 1980) << 9 | (d.getMonth() + 1) << 5 | d.getDate()), tm = (d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1);
+  for (const f of files) {
+    const nm = enc.encode(f.name), data = enc.encode(f.text), crc = crc32(data);
+    const lh = new DataView(new ArrayBuffer(30)); lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, tm, true); lh.setUint16(12, dt, true); lh.setUint32(14, crc, true); lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, nm.length, true); lh.setUint16(28, 0, true);
+    parts.push(lh.buffer, nm, data);
+    const ch = new DataView(new ArrayBuffer(46)); ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, tm, true); ch.setUint16(14, dt, true); ch.setUint32(16, crc, true); ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, nm.length, true); ch.setUint32(42, off, true);
+    central.push(ch.buffer, nm); off += 30 + nm.length + data.length;
+  }
+  const csize = central.reduce((a, b) => a + (b.byteLength ?? b.length), 0);
+  const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, csize, true); end.setUint32(16, off, true);
+  return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
+}
+async function fetchBackup() {
+  const r = await S.sb.rpc('export_backup'); if (r.error) throw r.error;
+  S.lastBackup = new Date().toISOString(); return r.data;
+}
+async function backupAdmin() {
+  if (!S.me.is_admin) return `<div class="card plain muted">Only the main admin can use backups.</div>`;
+  await loadHs();
+  const lb = S.lastBackup ? new Date(S.lastBackup) : null;
+  const days = lb ? Math.floor((Date.now() - lb) / 864e5) : null;
+  return `<div class="card plain"><div class="h2">Back up the league</div>
+      <div class="muted small">Downloads everything — seasons, races, picks, results, payments, owners — as one file you keep somewhere safe (Google Drive, email it to yourself). Your database is the only copy of this data, so do this now and then, especially before the season starts and after each round.</div>
+      <div class="msg ${lb && days < 14 ? 'ok' : ''}" role="status">${lb ? `Last backup: ${esc(lb.toLocaleString())} (${days === 0 ? 'today' : days + ' day' + (days === 1 ? '' : 's') + ' ago'}).` : 'No backup has been downloaded yet.'}</div>
+      <button class="btn" data-act="dlBackup">Download backup file</button></div>
+    <div class="card plain"><div class="h2">Spreadsheet copy</div>
+      <div class="muted small">A zip of simple spreadsheet files (CSV), one per table, that opens in Excel or Google Sheets. For looking at your data — it can't be used to restore.</div>
+      <button class="btn ghost" data-act="dlCsv">Download spreadsheets (zip)</button></div>
+    <div class="card plain"><div class="h2">Restore from a backup</div>
+      <div class="muted small">Replaces <b>everything</b> in the league with the contents of a backup file. Your current data is downloaded first as a safety copy. Owners' sign-in accounts are not touched, so restore into the same project the backup came from.</div>
+      <label class="btn ghost" style="display:flex;align-items:center;justify-content:center;cursor:pointer;margin-top:4px">Choose a backup file…<input type="file" accept=".json,application/json" data-change="restorefile" style="display:none"></label></div>`;
 }
 
 async function alertsAdmin() {
@@ -537,6 +610,25 @@ async function scheduleAdmin() {
 const TEAM_COLORS = [['mercedes', '#27F4D2'], ['ferrari', '#E8002D'], ['mclaren', '#FF8000'], ['red bull', '#3671C6'], ['racing bulls', '#6692FF'], ['rb f1', '#6692FF'],
   ['alpine', '#2293D1'], ['haas', '#B6BABD'], ['audi', '#C8102E'], ['sauber', '#C8102E'], ['williams', '#64C4FF'], ['aston', '#229971'], ['cadillac', '#B8B8C8']];
 const teamColor = t => { const k = String(t || '').toLowerCase(); const m = TEAM_COLORS.find(([n]) => k.includes(n)); return m ? m[1] : '#9AA0A8'; };
+// Driver headshots: a per-driver address wins, otherwise the league-wide pattern is filled in. Falls back to the team colour bar.
+const slug = x => String(x || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+function hsUrl(d) {
+  if (!d) return '';
+  if (d.headshot_url) return d.headshot_url;
+  const p = S.hsPattern || ''; if (!p) return '';
+  const parts = String(d.name || '').trim().split(/\s+/), first = parts[0] || '', last = parts.slice(1).join(' ');
+  return p.replace(/\{code_lower\}/gi, String(d.code || '').toLowerCase()).replace(/\{code\}/gi, d.code || '')
+    .replace(/\{slug\}/gi, slug(d.name)).replace(/\{first\}/gi, slug(first)).replace(/\{last\}/gi, slug(last));
+}
+const tface = (d, size = 30) => {
+  const u = hsUrl(d), c = teamColor(d?.team);
+  if (!u) return tface(d);
+  return `<span class="face" style="width:${size}px;height:${size}px;--tc:${c}"><img class="face-img" src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></span>`;
+};
+document.addEventListener('error', e => {
+  const t = e.target;
+  if (t && t.tagName === 'IMG' && t.classList.contains('face-img')) { const p = t.parentElement; if (p) p.outerHTML = tbar(null).replace(teamColor(null), p.style.getPropertyValue('--tc') || teamColor(null)); }
+}, true);
 const tbar = t => `<span style="display:block;width:3px;height:26px;border-radius:2px;background:${teamColor(t)};flex:none"></span>`;
 const fmtPts = n => (Math.round(Number(n) * 100) / 100).toString();
 
@@ -546,7 +638,7 @@ async function loadSheet(race) {
   const prior = S.races.filter(r => r.season_id === race.season_id && r.round < race.round && r.status === 'final').map(r => r.id);
   const ids = raceEnded(race) ? [...prior, race.id] : prior;
   const [rows, fs, mine, sc] = await Promise.all([
-    S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id,drivers(code,name,nickname,team)').eq('race_id', race.id).order('row_rank'),
+    S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id,drivers(code,name,nickname,team,headshot_url)').eq('race_id', race.id).order('row_rank'),
     S.sb.from('fia_standings').select('after_round,driver_id,points').eq('season_id', race.season_id).lt('after_round', race.round).order('after_round', { ascending: false }),
     S.sb.from('picks').select('row_rank').eq('race_id', race.id).eq('owner_id', S.me.user_id),
     ids.length ? S.sb.from('v_session_scores').select('race_id,driver_id,driver_points').eq('session_type', 'race').in('race_id', ids) : Promise.resolve({ data: [] })
@@ -588,7 +680,7 @@ async function picksView() {
     const on = sel.includes(r.row_rank), tag = locked ? 'div' : 'button';
     return `<${tag} ${locked ? '' : `type="button" data-act="togglePick" data-row="${r.row_rank}" aria-pressed="${on}"`} class="pr${on ? ' sel' : ''}" style="grid-template-columns:${cols};cursor:${locked ? 'default' : 'pointer'};background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
       <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>
-      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(r.drivers?.team)}<span class="nm" style="min-width:0;font-size:${ended ? 13 : 14}px">${esc(dn(r.drivers))}</span></span>
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tface(r.drivers)}<span class="nm" style="min-width:0;font-size:${ended ? 13 : 14}px">${esc(dn(r.drivers))}</span></span>
       <span class="n muted">${fmtPts(r.fia)}</span><span class="n">${fmtPts(r.season)}</span>
       <span class="n" style="font-weight:700;color:${on ? 'var(--amber)' : 'var(--text)'}">${Number(r.multiplier).toFixed(1)}</span>${ended ? `<span class="n" style="color:${r.here > 0 ? 'var(--green)' : 'var(--mute)'}">${fmtPts(r.here)}</span>` : ''}</${tag}>`;
   }).join('');
@@ -611,7 +703,7 @@ async function picksView() {
           <summary style="display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center;min-height:42px;padding:0 10px;cursor:pointer;list-style:none">
             <span class="nm">${esc(o.name)}${you ? '<span class="tag">YOU</span>' : ''}</span>
             <span class="mono small muted" style="display:flex;gap:8px;align-items:center">${rws.map(r => `<span style="display:inline-flex;align-items:center;gap:4px"><i style="display:block;width:3px;height:12px;border-radius:2px;background:${teamColor(r.drivers?.team)}"></i>${esc(r.drivers?.code || '?')}</span>`).join('')}<span class="chev" aria-hidden="true">▾</span></span></summary>
-          <div style="padding:2px 10px 10px;display:flex;flex-direction:column;gap:6px">${rws.map(r => `<div style="display:flex;align-items:center;gap:9px">${tbar(r.drivers?.team)}
+          <div style="padding:2px 10px 10px;display:flex;flex-direction:column;gap:6px">${rws.map(r => `<div style="display:flex;align-items:center;gap:9px">${tface(r.drivers)}
             <div style="flex:1;min-width:0"><div class="nm" style="font-size:13px">${esc(dn(r.drivers))}</div><div class="small muted">row ${r.row_rank} · × ${Number(r.multiplier).toFixed(1)}</div></div>
             ${ended2 ? `<span class="mono" style="font-weight:700">${fmtPts(r.here)}</span>` : ''}</div>`).join('')}
             ${ended2 ? `<div class="small muted" style="text-align:right">${fmtPts(total)} pts from picks</div>` : ''}</div></details>`; }).join('');
@@ -650,7 +742,7 @@ async function gridAdmin() {
   const gridDrivers = dr.data.filter(d => onGrid.has(d.id));
   const list = dr.data.map((d, i) => `<div class="tr" style="grid-template-columns:34px minmax(0,1fr) auto;min-height:48px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
       <input type="checkbox" data-change="gridtoggle" value="${d.id}" ${onGrid.has(d.id) ? 'checked' : ''} aria-label="On the grid: ${esc(dn(d))}" style="width:22px;height:22px;accent-color:var(--brick)">
-      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(d.team)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d.code || '')}</span><div class="small muted">${esc(d.nickname ? d.name + ' · ' : '')}${esc(d.team || 'team not set')}</div></span></span>
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tface(d, 34)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d.code || '')}</span><div class="small muted">${esc(d.nickname ? d.name + ' · ' : '')}${esc(d.team || 'team not set')}</div></span></span>
       <button class="btn small ghost" style="min-height:36px;padding:0 10px" data-act="editDriver" data-id="${d.id}">Edit</button></div>`).join('');
   return `<div class="card plain"><div class="h2">1 · Drivers</div>
       <div class="muted small">Loads driver names, codes and teams from the F1 data service. For a new season that isn't published yet, it uses last season's list; you can then add drivers by hand.</div>
@@ -660,6 +752,13 @@ async function gridAdmin() {
         <form data-form="adddriver" style="display:flex;flex-direction:column;gap:10px">
           <div class="grid2"><div class="field"><label for="ad-n">Name</label><input class="inp" id="ad-n" name="name" placeholder="Rafael Camara" required></div><div class="field"><label for="ad-c">3-letter code</label><input class="inp" id="ad-c" name="code" maxlength="3" placeholder="CAM" required></div></div>
           <div class="field"><label for="ad-t">Team</label><input class="inp" id="ad-t" name="team" placeholder="Mercedes"></div><button class="btn ghost" type="submit">Add driver</button></form></details></div>
+    <div class="card plain"><div class="h2">Driver headshots</div>
+      <div class="muted small">Paste one web address with <b>{code}</b> where the driver's 3-letter code goes (or <b>{code_lower}</b>, <b>{slug}</b> for lewis-hamilton, <b>{first}</b>, <b>{last}</b>). Every driver without their own address (use <b>Edit</b>) gets a photo from it. Drivers with no photo keep their team-colour bar.</div>
+      <form data-form="hspattern" style="display:flex;flex-direction:column;gap:10px"><div class="field"><label for="hs-p">Headshot address pattern</label>
+        <input class="inp" id="hs-p" name="pattern" value="${esc(S.hsPattern || '')}" placeholder="https://example.com/drivers/{code}.png" inputmode="url" autocapitalize="off"></div>
+        <button class="btn" type="submit">Save pattern</button></form>
+      <div class="eyebrow" style="margin-top:6px">Preview</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:8px">${dr.data.filter(d => onGrid.has(d.id)).slice(0, 24).map(d => `<div style="text-align:center">${tface(d, 52)}<div class="mono small muted">${esc(d.code || '')}</div></div>`).join('') || '<div class="small muted">Tick the grid below to see a preview.</div>'}</div></div>
     <div class="card plain"><div class="h2">2 · The ${s.year} grid</div>
       <div class="muted small">Set this once, at the start of the season. Every race uses the previous race's grid until you change it here. Each tick is saved to every race that hasn't had its sheet built. Use <b>Edit</b> to give a driver a nickname the whole app will show. You need exactly ${nMult} ticked (one per multiplier).</div>
       <div id="gridcount" class="msg" role="status">${onGrid.size} ticked · ${nMult} needed ${onGrid.size === nMult ? '✓' : ''}</div>
@@ -709,7 +808,7 @@ async function sheetsAdmin() {
   const nEnt = ent.count || 0, nMult = (s.multipliers || []).length;
   const mults = sh.rows.map(r => Number(r.multiplier));
   const table = sh.rows.map((r, i) => `<div class="tr srt" data-id="${r.driver_id}" style="grid-template-columns:30px 22px minmax(0,1fr) 40px 44px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">${GRIP}<span class="mono small muted slotno">${r.row_rank}</span>
-      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(r.drivers?.team)}<span class="nm">${esc(dn(r.drivers))} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span></span>
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tface(r.drivers)}<span class="nm">${esc(dn(r.drivers))} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span></span>
       <span class="num muted" style="font-size:12px">${fmtPts(r.fia)}</span><span class="num slotmult" style="font-size:12px">× ${Number(r.multiplier).toFixed(1)}</span></div>`).join('');
   return `<div class="card plain"><div class="field"><label for="sh-r">Race</label><select class="inp" id="sh-r" data-change="sheetrace">${open.map(r => `<option value="${r.id}" ${r.id === sel.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))}</option>`).join('')}</select></div>
       <div class="rowbtns"><span class="pill ${sel.sheet_published ? 'green' : 'grey'}">${sel.sheet_published ? 'PUBLISHED' : sh.rows.length ? 'DRAFT' : 'NO SHEET YET'}</span>
@@ -733,7 +832,7 @@ function apDialog() {
     <div class="muted small">Tap ${need} rows. Saving replaces this owner's picks for the race.</div>
     <div class="list" style="max-height:52vh;overflow:auto">${c.rows.map((r, i) => { const on = o.sel.includes(r.row_rank);
       return `<button type="button" class="pr${on ? ' sel' : ''}" data-act="apToggle" data-row="${r.row_rank}" style="grid-template-columns:26px 12px minmax(0,1fr) 42px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
-        <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>${tbar(r.drivers?.team).replace('height:26px', 'height:22px')}<span class="nm">${esc(dn(r.drivers))} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span>
+        <span class="mono small ${on ? '' : 'muted'}" style="font-weight:700">${r.row_rank}</span>${tface(r.drivers, 26)}<span class="nm">${esc(dn(r.drivers))} <span class="mono small muted">${esc(r.drivers?.code || '')}</span></span>
         <span class="n" style="font-weight:700">${Number(r.multiplier).toFixed(1)}</span></button>`; }).join('')}</div>
     <div class="rowbtns"><button class="btn" data-act="apSave" ${o.sel.length === need ? '' : 'disabled'}>Save · ${o.sel.length} / ${need}</button><button class="btn ghost" data-act="closeDlg">Cancel</button></div></div>`);
 }
@@ -752,7 +851,7 @@ async function picksAdmin() {
   const [so, pk, sh] = await Promise.all([
     S.sb.from('season_owners').select('owner_id,profiles(display_name)').eq('season_id', s.id),
     S.sb.from('picks').select('owner_id,row_rank,source').eq('race_id', race.id),
-    S.sb.from('sheet_rows').select('row_rank,multiplier,drivers(code,name,nickname,team)').eq('race_id', race.id).order('row_rank')
+    S.sb.from('sheet_rows').select('row_rank,multiplier,drivers(code,name,nickname,team,headshot_url)').eq('race_id', race.id).order('row_rank')
   ]);
   for (const r of [so, pk, sh]) if (r.error) throw r.error;
   const byRank = Object.fromEntries(sh.data.map(r => [r.row_rank, r]));
@@ -786,25 +885,37 @@ async function rulesView() {
   const exRow = Math.min(9, mult.length) || 1, exMult = mult[exRow - 1] || 1, exPos = Math.min(3, pt.length) || 1, exPts = (pt[exPos - 1] || 0) * exMult;
   const purse = n * Number(se.buy_in) - pods.reduce((a, b) => a + b, 0), potEx = purse > 0 ? purse * 0.04 : 0;
   const timeNote = S.me?.timezone ? ` Times are shown in your time zone (${esc(tzLabel(S.me.timezone))}).` : '';
+  const podTotal = pods.reduce((x, y) => x + y, 0);
   const a = sect('The basics', `<p>Before each race, every owner picks <b>${k} driver${k === 1 ? '' : 's'}</b> from that race's selection sheet. Everyone picks from the same sheet.</p>
-      <p>Picks lock at the deadline shown on the Standings and Picks tabs. You can change your picks as often as you like until then.${timeNote} Once it's locked, everyone's picks become visible.</p>
-      <p>Forget to pick? Your picks from your last race carry over automatically, as long as those drivers are still on the sheet.</p>`, true)
-    + sect('The sheet and multipliers', `<p>The sheet lists the drivers in order of the F1 drivers' championship standings going into the race. Each row has a <b>multiplier</b>: the top of the standings has the smallest, and it climbs as you go down, so picking a long shot pays off far more.</p>
+      <p>Picks lock at the deadline shown on the Standings and Picks tabs. You can change your picks as often as you like until then.${timeNote} Once it's locked, everyone's picks are shared with the group.</p>
+      <p>Don't send picks in time? Your picks from the previous race are used again. If you never made picks for the <b>first</b> race, you can't win any of that race's pot.</p>
+      <p class="small muted">The Pool Administrator's decision is final on every matter relating to the pool.</p>`, true)
+    + sect('The sheet and multipliers', `<p>The sheet is issued before each race. The drivers are normally listed in order of the F1 championship standings, and the Pool Administrator sets the order and multipliers for the first race. Each row has a <b>multiplier</b>: the top of the standings has the smallest, and it climbs as you go down, so picking a long shot pays off far more.</p>
       ${mult.length ? chips(mult, (m, i) => chip('Row ' + (i + 1), '×' + m)) : '<div class="muted">The multipliers have not been set yet.</div>'}
-      <p class="small muted">Drivers are placed by points, then by who has the better results, until the order is settled. The multiplier belongs to the row, so it stays put even when a driver moves up or down.</p>`)
-    + sect('How points work', `<p>A driver's finishing position earns face-value points:</p>
+      <p class="small muted">The multiplier belongs to the row of the sheet, not to the driver.</p>`)
+    + sect('Driver changes', `<p><b>Before the sheet goes out:</b> if a driver has been replaced, the replacement is placed on the sheet where they rank in the standings.</p>
+      <p><b>After the sheet goes out:</b> if a driver is replaced, anyone who picked the original driver gets the replacement in the same car, with the original row's multiplier. This stands even if the change happened before the sheet was issued and was missed.</p>`)
+    + sect('How points work', `<p>Only the first ${pt.length} finishers score. Finishing position earns face-value points:</p>
       ${chips(pt, (p, i) => chip(ord(i + 1), p))}
+      <p>Results come from the official classification on f1.com, usually around 10:00 PM on race night, and the pool's results are published at about the same time.</p>
       <p>Your pick's points are the face value <b>times that row's multiplier</b>. Add up all ${k} picks.</p>
       <div class="card" style="border-top-color:var(--amber);padding:10px 12px;gap:4px"><div class="eyebrow">Example</div><div>A driver on row ${exRow} (×${exMult}) finishes ${ord(exPos)}: ${pt[exPos - 1] ?? 0} × ${exMult} = <b>${Math.round(exPts * 100) / 100} points</b>.</div></div>
-      <p><b>Triple bonus:</b> if all ${k} of your picks score points in the race, you get <b>+${Number(race.triple_bonus)}</b> bonus points.</p>
-      <p class="small muted">A driver who retires, doesn't start or isn't classified scores nothing. A disqualified driver is removed from the order and everyone behind moves up a place.${sprint ? ' Sprint races also score, using their own points table.' : ''}</p>`)
-    + sect('Race winnings', `<p>Each race has its own pot: a share of the season purse, between <b>${Number(se.pot_min_pct)}%</b> and <b>${Number(se.pot_max_pct)}%</b>. The purse is everyone's buy-in minus the season prizes${n ? ` (${n} owners × $${Number(se.buy_in)} − $${pods.reduce((x, y) => x + y, 0)} = $${purse.toFixed(0)})` : ''}.</p>
-      <p>The pot is shared out by points: your cut is <b>your points ÷ everyone's points</b> that race.${potEx ? ` For example, a 4% pot is about <b>$${potEx.toFixed(2)}</b>.` : ''}</p>
-      <p class="small muted">${se.redistribute_unscored_pot ? 'If a race is cancelled, or nobody scores, its pot is moved to the remaining races.' : 'If a race is cancelled or nobody scores, its pot is not carried forward.'} Race winnings show on the Race and Money tabs once the results are final.</p>`)
-    + sect('Season prizes', `<p>After the last race, the top owners by total dollars earned share the season prizes:</p>
-      ${chips(pods.filter(p => p > 0), (p, i) => chip(ord(i + 1), '$' + p))}
-      <p class="small muted">If owners tie on dollars, they split the prizes of the places they share.</p>`)
-    + sect('Money and settling up', `<p>The buy-in is <b>$${Number(se.buy_in)}</b>, but only a <b>$${Number(se.retainer || 0)} retainer</b> is paid up front. The rest is settled at the end of the season from your winnings, so most owners never send money back and forth.</p>
+      <p><b>Bonus:</b> if all ${k} of your picks finish in the points, you get <b>+${Number(race.triple_bonus)}</b> bonus points.</p>
+      ${sprint ? '<p class="small muted">Sprint races also score, using their own points table.</p>' : ''}`)
+    + sect('Retirements and disqualifications', `<ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px">
+        <li>A driver who <b>did not start</b>, for any reason, counts as a DNF and scores 0.</li>
+        <li>A driver the FIA <b>disqualifies</b> counts as a DNF, and everyone behind moves up a place.</li>
+        <li>A driver classified as <b>DNF scores nothing</b>, even if the FIA still places them in the top ${pt.length}. If cars finishing 11th and 12th are marked DNF, they score nothing, and nobody moves up.</li>
+        <li>A driver <b>not classified</b> (under 90% of the race distance) who still finishes in the points scores normally, unless they are also marked DNF, which means 0.</li></ul>`)
+    + sect('Race winnings', `<p>The season purse is every owner's buy-in${n ? ` (${n} owners × $${Number(se.buy_in)} = $${(n * Number(se.buy_in)).toFixed(0)})` : ''}. <b>$${podTotal}</b> is set aside for the season prizes, and the rest is divided between the race pots.</p>
+      <p>Race pots are random, between <b>${Number(se.pot_min_pct)}%</b> and <b>${Number(se.pot_max_pct)}%</b> of the pot money, except the final race, which is deliberately set higher.</p>
+      <p>Once the points are final, the pot is shared out by points: your cut is <b>your points ÷ everyone's points</b> that race.${potEx ? ` For example, a 4% pot is about <b>$${potEx.toFixed(2)}</b>.` : ''} A running totals ranking is kept, and totals may be rounded to the nearest dollar at the end of the season.</p>
+      <p class="small muted">Race winnings show on the Race and Money tabs once the results are final.</p>`)
+    + sect('Season prizes', `<p>$${podTotal} is put aside for the owners with the most winnings at the end of the season:</p>
+      ${chips(pods.filter(p => p > 0), (p, i) => chip(ord(i + 1), '$' + p))}`)
+    + sect('If races or the season are cancelled', `<p><b>A race is cancelled:</b> its pot is shared out evenly between the remaining races.</p>
+      <p><b>The season is cancelled:</b> the pots of the races not yet run are added up and divided evenly among all owners. Owners also keep what they have already won in earlier races.</p>`)
+    + sect('Money and settling up', `<p>The buy-in is <b>$${Number(se.buy_in)}</b>, but only a <b>$${Number(se.retainer || 0)} retainer</b> is paid to the Pool Administrator before the season starts. The rest is settled at the end of the season from your winnings, so most owners never send money back and forth.</p>
       <div class="card" style="border-top-color:var(--amber);padding:10px 12px;gap:4px"><div class="eyebrow">At the end of the season</div>
         <div>Total winnings (race winnings + any season prize) − $${Number(se.buy_in)} + what you've paid in.</div>
         <div class="small muted">Above zero: the league pays you the difference. Below zero: you pay the league. The Money tab shows where you stand right now.</div></div>`);
@@ -892,7 +1003,7 @@ async function raceView() {
   const [sc, sr, dr, rp, ps, pk] = await Promise.all([
     S.sb.from('v_session_scores').select('driver_id,finish_position,status,effective_position,base_points,row_rank,multiplier,driver_points').eq('race_id', race.id).eq('session_type', 'race'),
     S.sb.from('sheet_rows').select('row_rank,multiplier,driver_id').eq('race_id', race.id),
-    S.sb.from('drivers').select('id,code,name,nickname,team'),
+    S.sb.from('drivers').select('id,code,name,nickname,team,headshot_url'),
     S.sb.from('v_owner_race_points').select('owner_id,display_name,points,all_owner_points,race_pot,payout').eq('race_id', race.id),
     S.sb.from('v_owner_session_points').select('owner_id,n_scoring,bonus_points').eq('race_id', race.id).eq('session_type', 'race'),
     S.sb.from('picks').select('owner_id,row_rank').eq('race_id', race.id)
@@ -902,7 +1013,7 @@ async function raceView() {
   const byRow = {}; sr.data.forEach(r => byRow[r.row_rank] = r);
   const scoreByDriver = Object.fromEntries(sc.data.map(x => [x.driver_id, x]));
   const rowInfo = rank => { const r = byRow[rank]; if (!r) return null; const sd = scoreByDriver[r.driver_id]; const d = drv[r.driver_id];
-    return { rank, name: dn(d), team: d?.team, mult: Number(r.multiplier), pos: sd?.finish_position, status: sd?.status, base: Number(sd?.base_points || 0), pts: Number(sd?.driver_points || 0) }; };
+    return { rank, name: dn(d), team: d?.team, drv: d, mult: Number(r.multiplier), pos: sd?.finish_position, status: sd?.status, base: Number(sd?.base_points || 0), pts: Number(sd?.driver_points || 0) }; };
   const bonus = Object.fromEntries(ps.data.map(x => [x.owner_id, Number(x.bonus_points)]));
   const picksBy = {}; pk.data.forEach(p => (picksBy[p.owner_id] ||= []).push(p.row_rank));
   const top = sc.data.filter(x => x.status === 'classified').sort((a, b) => a.finish_position - b.finish_position).slice(0, 6);
@@ -918,21 +1029,21 @@ async function raceView() {
     byFinish.filter(x => x.status === 'classified').slice(0, 6).map(x => chip(x.finish_position, drv[x.driver_id])).join(''),
     byFinish.map((x, i) => { const d = drv[x.driver_id]; const pts = Number(x.driver_points);
       return `<div class="tr" style="grid-template-columns:40px minmax(0,1fr) auto;min-height:40px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><span class="mono small muted">${esc(posLabel(x))}</span>
-        <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(d?.team)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d?.code || '')}</span>
+        <span style="display:flex;align-items:center;gap:9px;min-width:0">${tface(d)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d?.code || '')}</span>
         <div class="small muted">${x.row_rank ? 'row ' + x.row_rank + ' · × ' + Number(x.multiplier).toFixed(1) : 'not on the sheet'}</div></span></span>
         <span class="num" style="font-weight:700;color:${pts > 0 ? 'var(--text)' : 'var(--mute)'}">${fmtPts(pts)}</span></div>`; }).join(''), 'full grid');
   const scorersCard = toggleCard('Top scorers',
     byPoints.filter(x => Number(x.driver_points) > 0).slice(0, 6).map(x => chip(fmtPts(x.driver_points), drv[x.driver_id])).join('') || '<span class="muted">nobody scored</span>',
     byPoints.map((x, i) => { const d = drv[x.driver_id]; const pts = Number(x.driver_points);
       return `<div class="tr" style="grid-template-columns:30px minmax(0,1fr) auto;min-height:40px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><span class="mono small muted">${i + 1}</span>
-        <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(d?.team)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d?.code || '')}</span>
+        <span style="display:flex;align-items:center;gap:9px;min-width:0">${tface(d)}<span style="min-width:0"><span class="nm">${esc(dn(d))}</span> <span class="mono small muted">${esc(d?.code || '')}</span>
         <div class="small muted">${esc(posLabel(x))} · ${fmtPts(x.base_points)} pts${x.row_rank ? ' × ' + Number(x.multiplier).toFixed(1) : ''}</div></span></span>
         <span class="num" style="font-weight:700;color:${pts > 0 ? 'var(--green)' : 'var(--mute)'}">${fmtPts(pts)}</span></div>`; }).join(''), 'all drivers');
   const owners = [...rp.data].sort((a, b) => Number(b.points) - Number(a.points) || a.display_name.localeCompare(b.display_name));
   const pot = Number(owners[0]?.race_pot || 0), totalPts = Number(owners[0]?.all_owner_points || 0);
   const mine = owners.find(o => o.owner_id === S.me.user_id);
   const detail = o => { const rows = (picksBy[o.owner_id] || []).sort((a, b) => a - b).map(rowInfo).filter(Boolean);
-    return `<div style="padding:4px 4px 8px;display:flex;flex-direction:column;gap:6px">${rows.map(r => `<div style="display:flex;align-items:center;gap:9px">${tbar(r.team)}
+    return `<div style="padding:4px 4px 8px;display:flex;flex-direction:column;gap:6px">${rows.map(r => `<div style="display:flex;align-items:center;gap:9px">${tface(r.drv)}
       <div style="flex:1"><div class="nm" style="font-size:13px">${esc(r.name)}</div><div class="small muted">${r.status && r.status !== 'classified' ? STATUS_LABEL[r.status] : r.pos ? 'P' + r.pos : 'no result'} · ${r.base} × ${r.mult.toFixed(1)}</div></div>
       <span class="mono" style="font-weight:700">${r.pts.toFixed(1)}</span></div>`).join('')}
       ${bonus[o.owner_id] ? `<div class="small" style="color:var(--green)">+${bonus[o.owner_id]} bonus for scoring with all picks</div>` : ''}</div>`; };
@@ -964,14 +1075,14 @@ async function resultsAdmin() {
   }
   const race = list.find(r => r.id === S.resRace);
   const [res, ent] = await Promise.all([
-    S.sb.from('results').select('driver_id,finish_position,status,raw_position_text,raw_status,needs_review,drivers(code,name,nickname,team)').eq('race_id', race.id).eq('session_type', 'race').order('finish_position').order('driver_id'),
+    S.sb.from('results').select('driver_id,finish_position,status,raw_position_text,raw_status,needs_review,drivers(code,name,nickname,team,headshot_url)').eq('race_id', race.id).eq('session_type', 'race').order('finish_position').order('driver_id'),
     S.sb.from('race_entries').select('driver_id', { count: 'exact', head: true }).eq('race_id', race.id)
   ]);
   if (res.error) throw res.error;
   const flagged = res.data.filter(r => r.needs_review).length;
   const rows = res.data.map((r, i) => `<div class="tr srt" data-id="${esc(r.drivers?.code)}" style="grid-template-columns:30px 24px minmax(0,1fr) auto auto;min-height:46px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">${GRIP}
       <span class="mono small muted slotno">${r.finish_position >= 999 ? '–' : r.finish_position}</span>
-      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tbar(r.drivers?.team)}<span style="min-width:0"><span class="nm">${esc(dn(r.drivers))}</span><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.raw_status || '')}</div></span></span>
+      <span style="display:flex;align-items:center;gap:9px;min-width:0">${tface(r.drivers)}<span style="min-width:0"><span class="nm">${esc(dn(r.drivers))}</span><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.raw_status || '')}</div></span></span>
       <span class="pill ${r.status === 'classified' ? 'grey' : r.status === 'dq' ? 'red' : ''}" style="font-size:10px;padding:3px 7px">${STATUS_LABEL[r.status]}${r.needs_review ? ' ⚑' : ''}</span>
       <button class="btn small ghost" style="min-height:36px;padding:0 10px" data-act="editResult" data-code="${esc(r.drivers?.code)}" data-status="${r.status}" data-pos="${r.finish_position}" data-name="${esc(dn(r.drivers))}">Edit</button></div>`).join('');
   return `<div class="card plain"><div class="field"><label for="rs-r">Race</label><select class="inp" id="rs-r" data-change="resrace">${list.map(r => `<option value="${r.id}" ${r.id === race.id ? 'selected' : ''}>R${r.round} · ${esc(shortName(r.name))} (${esc(r.status.replace('_', ' '))})</option>`).join('')}</select></div>
@@ -990,6 +1101,18 @@ async function resultsAdmin() {
 
 /* ---------- actions (buttons) ---------- */
 const act = {
+  async dlBackup() {
+    const b = await run(fetchBackup, null); if (!b) return;
+    saveBlob(`f1-league-backup-${stamp()}.json`, new Blob([JSON.stringify(b, null, 1)], { type: 'application/json' }));
+    flash('Backup downloaded. Keep it somewhere safe.', 'ok'); render();
+  },
+  async dlCsv() {
+    const b = await run(fetchBackup, null); if (!b) return;
+    const files = CSV_TABLES.map(t => ({ name: t + '.csv', text: toCsv(b.tables?.[t]) })).filter(f => f.text);
+    saveBlob(`f1-league-spreadsheets-${stamp()}.zip`, makeZip(files));
+    flash('Spreadsheets downloaded.', 'ok'); render();
+  },
+  closeDlgReload() { closeDialog(); },
   reload: () => location.reload(),
   async signout() { await S.sb.auth.signOut(); S.me = null; S.season = null; S.pc = null; S.seasonsLoaded = false; location.hash = '#/home'; render(); },
   authmode(el, ev) { ev.preventDefault(); authView($('#app'), el.dataset.mode); },
@@ -1143,7 +1266,8 @@ const act = {
       <div class="h2">${esc(d.name)} · ${esc(d.code || '')}</div>
       <div class="field"><label for="de-n">Nickname (shown everywhere in the app)</label><input class="inp" id="de-n" name="nickname" value="${esc(d.nickname || '')}" placeholder="${esc(d.name)}"></div>
       <div class="field"><label for="de-t">Team</label><input class="inp" id="de-t" name="team" value="${esc(d.team || '')}"></div>
-      <div class="muted small">Leave the nickname empty to use the full name.</div>
+      <div class="field"><label for="de-h">Headshot web address (optional)</label><input class="inp" id="de-h" name="headshot" value="${esc(d.headshot_url || '')}" placeholder="${esc(hsUrl({ ...d, headshot_url: '' }) || 'https://…/photo.png')}" inputmode="url" autocapitalize="off"></div>
+      <div class="muted small">Leave the nickname empty to use the full name. Leave the headshot empty to use the league-wide pattern (Admin → Grid).</div>
       <div class="rowbtns"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
   },
   cancelRace(el) {
@@ -1270,9 +1394,23 @@ const forms = {
     const r = await run(() => S.sb.rpc('swap_grid_driver', { p_season_id: S.season.id, p_out_code: out, p_in_code: inn }));
     if (r) flash(`${inn} replaces ${out} on ${r.data} upcoming race${r.data === 1 ? '' : 's'}.`, 'ok'); render();
   },
+  async restore(f) {
+    if ((new FormData(f).get('confirm') || '').trim() !== 'RESTORE') { flash('Type RESTORE to confirm.', 'err'); return; }
+    const cur = await run(fetchBackup, null); if (!cur) return;     // safety copy first; stop if it fails
+    saveBlob(`f1-league-BEFORE-restore-${stamp()}.json`, new Blob([JSON.stringify(cur, null, 1)], { type: 'application/json' }));
+    const r = await run(() => S.sb.rpc('restore_backup', { p: S.restoreData, p_confirm: 'RESTORE' }), null);
+    if (!r) return;
+    S.restoreData = null; closeDialog(); S.season = null; S.races = []; await loadMe(); await loadSeason(true);
+    flash('Backup restored.', 'ok'); render();
+  },
+  async hspattern(f) {
+    const v = new FormData(f).get('pattern') || '';
+    const r = await run(() => S.sb.rpc('set_headshot_pattern', { p: v.trim() }), v.trim() ? 'Pattern saved.' : 'Pattern cleared.');
+    if (r) { await loadHs(); render(); }
+  },
   async drvedit(f) {
     const d = new FormData(f); const nick = (d.get('nickname') || '').trim();
-    await run(() => S.sb.from('drivers').update({ nickname: nick || null, team: (d.get('team') || '').trim() || null }).eq('id', f.dataset.id), 'Driver saved.');
+    await run(() => S.sb.from('drivers').update({ nickname: nick || null, team: (d.get('team') || '').trim() || null, headshot_url: (d.get('headshot') || '').trim() || null }).eq('id', f.dataset.id), 'Driver saved.');
     closeDialog(); render();
   },
   async cancelrace(f) {
@@ -1463,6 +1601,7 @@ document.addEventListener('submit', async e => {
 document.addEventListener('change', e => {
   const el = e.target.closest('[data-change]'); if (!el) return;
   if (el.dataset.change === 'gridtoggle') { gridToggle(el); return; }
+  if (el.dataset.change === 'restorefile') { restoreChosen(el); return; }
   if (el.dataset.change === 'raceselect') { S.raceSel = +el.value; render(); return; }
   if (el.dataset.change === 'resrace') { S.resRace = +el.value; render(); return; }
   if (el.dataset.change === 'paysuggest') {
