@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.6.1
+/* F1 Fantasy League - app v0.7.0
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.6.1';
+const VERSION = '0.7.0';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -156,7 +156,7 @@ async function render() {
     else if (S.tab === 'profile') body = profileView();
     else if (S.tab === 'picks') body = await picksView();
     else if (S.tab === 'race') body = await raceView();
-    else body = soon('Money');
+    else body = await moneyView();
     const tabs = [['home', 'Standings'], ['picks', 'Picks'], ['race', 'Race'], ['money', 'Money']];
     if (anyAdmin()) tabs.push(['admin', 'Admin']);
     app.innerHTML = `
@@ -688,6 +688,68 @@ async function picksAdmin() {
     <div class="list">${items || '<div class="muted" style="padding:8px 4px">No owners in this season.</div>'}</div>`;
 }
 
+
+/* ---------- money ---------- */
+const todayIn = tz => { const p = tzParts(new Date(), tz); return `${p.year}-${p.month}-${p.day}`; };
+async function moneyView() {
+  const s = S.season; if (!s) return soon('Money');
+  const admin = can('payments');
+  const [bal, tot, pay] = await Promise.all([
+    S.sb.from('v_my_balance').select('*').eq('season_id', s.id),
+    S.sb.from('v_owner_season_totals').select('owner_id,earned,podium_prize,projected_podium_prize,season_complete,season_rank').eq('season_id', s.id),
+    S.sb.from('payments').select('id,owner_id,kind,amount,paid_on,note,profiles(display_name)').eq('season_id', s.id).order('paid_on', { ascending: false }).order('id', { ascending: false })
+  ]);
+  for (const r of [bal, tot, pay]) if (r.error) throw r.error;
+  S.moneyCache = bal.data;
+  const n = x => Number(x || 0);
+  const mine = bal.data.find(b => b.owner_id === S.me.user_id), mt = tot.data.find(t => t.owner_id === S.me.user_id);
+  const line = (l, v, color, bold) => `<div class="split" style="align-items:center"><span class="${bold ? '' : 'muted'}" style="font-size:14px">${l}</span><span class="mono" style="font-size:${bold ? 18 : 14}px;font-weight:${bold ? 700 : 500};${color ? 'color:' + color : ''}">${v}</span></div>`;
+  let me = '';
+  if (mine) {
+    const prize = mt ? (mt.season_complete ? n(mt.podium_prize) : 0) : 0;
+    const net = n(mine.total_winnings) - n(mine.buy_in);
+    me = `<div class="card"><div class="eyebrow">Your money · ${s.year}</div>
+      <div class="split" style="align-items:flex-end"><div class="big" style="font-size:34px">${n(mine.balance_due) > 0.004 ? 'You owe ' + money(mine.balance_due) : 'Buy-in paid ✓'}</div></div>
+      <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px">
+        ${line('Buy-in', money(mine.buy_in))}${line('Paid in', money(mine.paid_in), n(mine.balance_due) > 0.004 ? '' : 'var(--green)')}
+        ${n(mine.balance_due) > 0.004 ? line('Still to pay', money(mine.balance_due), 'var(--amber)', true) : ''}</div>
+      <div style="display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:10px">
+        ${line('Race winnings so far', money(mt ? mt.earned : 0))}
+        ${mt && !mt.season_complete && n(mt.projected_podium_prize) > 0 ? line('Season prize if it ended now', money(mt.projected_podium_prize) + ' *', 'var(--mute)') : ''}
+        ${mt && mt.season_complete ? line('Season prize', money(prize)) : ''}
+        ${line('Total winnings', money(mine.total_winnings), null, true)}
+        ${line('Paid out to you', money(mine.paid_out))}
+        ${n(mine.winnings_owed) > 0.004 ? line('Owed to you', money(mine.winnings_owed), 'var(--green)', true) : ''}</div>
+      <div class="small muted">Net so far: <b class="mono" style="color:${net >= 0 ? 'var(--green)' : 'var(--text)'}">${net >= 0 ? '+' : '−'}${money(Math.abs(net))}</b> (winnings minus buy-in)${mt && !mt.season_complete && n(mt.projected_podium_prize) > 0 ? ' · * season prizes are only paid when the season is complete' : ''}</div></div>`;
+  } else me = `<div class="card plain"><div class="h2">Your money</div><div class="muted">You're not in the ${s.year} season, so there's nothing to show.</div></div>`;
+  const histRows = pay.data.filter(p => p.owner_id === S.me.user_id);
+  const hist = histRows.length ? `<div class="sect"><span class="h2">Your payments</span></div><div class="list">${histRows.map((p, i) => payRow(p, i, false)).join('')}</div>` : '';
+  let adminHtml = '';
+  if (admin) {
+    const rows = [...bal.data].sort((a, b) => a.display_name.localeCompare(b.display_name));
+    const expected = rows.reduce((a, r) => a + n(r.buy_in), 0), got = rows.reduce((a, r) => a + n(r.paid_in), 0), owedOut = rows.reduce((a, r) => a + Math.max(0, n(r.winnings_owed)), 0);
+    const ownerRows = rows.map((r, i) => `<div class="item" style="background:${i % 2 ? 'var(--row2)' : 'var(--row)'}"><div class="head"><div style="min-width:0"><b>${esc(r.display_name)}</b>
+        <div class="small muted">Paid ${money(r.paid_in)} of ${money(r.buy_in)} · winnings ${money(r.total_winnings)}</div></div>
+        <div style="text-align:right;display:flex;flex-direction:column;gap:4px;align-items:flex-end">
+          ${n(r.balance_due) > 0.004 ? `<span class="pill">OWES ${money(r.balance_due)}</span>` : '<span class="pill green">PAID</span>'}
+          ${n(r.winnings_owed) > 0.004 ? `<span class="pill purse">OWED ${money(r.winnings_owed)}</span>` : ''}</div></div>
+      <div class="rowbtns"><button class="btn small ghost" data-act="payAdd" data-owner="${r.owner_id}" data-kind="payment_in">+ Payment in</button><button class="btn small ghost" data-act="payAdd" data-owner="${r.owner_id}" data-kind="payout">+ Payout</button></div></div>`).join('');
+    adminHtml = `<div class="sect" style="padding-top:14px"><span class="h2">Admin · everyone</span><button class="btn small" data-act="payAdd" data-kind="payment_in">Record payment</button></div>
+      <div class="card plain"><div style="display:flex;flex-direction:column;gap:6px">${line('Buy-ins collected', money(got) + ' / ' + money(expected))}${line('Still to collect', money(Math.max(0, expected - got)), expected - got > 0.004 ? 'var(--amber)' : 'var(--green)')}${line('Winnings owed to owners', money(owedOut))}</div></div>
+      <div class="list">${ownerRows || '<div class="muted" style="padding:8px 4px">No owners in this season.</div>'}</div>
+      <div class="sect"><span class="h2">Ledger</span><span class="small muted">${pay.data.length} entries</span></div>
+      <div class="list">${pay.data.map((p, i) => payRow(p, i, true)).join('') || '<div class="muted" style="padding:8px 4px">Nothing recorded yet.</div>'}</div>`;
+  }
+  return `${me}${hist}${adminHtml}`;
+}
+function payRow(p, i, admin) {
+  const inn = p.kind === 'payment_in';
+  return `<div class="tr" style="grid-template-columns:minmax(0,1fr) auto${admin ? ' auto' : ''};min-height:44px;background:${i % 2 ? 'var(--row2)' : 'var(--row)'}">
+    <span style="min-width:0"><span class="nm">${admin ? esc(p.profiles?.display_name || '?') + ' · ' : ''}${inn ? 'Paid in' : 'Paid out'}</span><div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p.paid_on)}${p.note ? ' · ' + esc(p.note) : ''}</div></span>
+    <span class="num" style="font-weight:700;color:${inn ? 'var(--text)' : 'var(--green)'}">${inn ? '' : '−'}${money(p.amount)}</span>
+    ${admin ? `<button class="btn small ghost" style="min-height:34px;padding:0 10px" data-act="payDel" data-id="${p.id}" aria-label="Delete entry">✕</button>` : ''}</div>`;
+}
+
 /* ---------- race breakdown (everyone) ---------- */
 const STATUS_LABEL = { classified: 'FINISHED', nc: 'NOT CLASSIFIED', dnf: 'DNF', dns: 'DNS', dq: 'DQ' };
 async function raceView() {
@@ -873,6 +935,21 @@ const act = {
     await run(() => S.sb.rpc('reopen_race', { p_race_id: +el.dataset.id }), 'Race reopened.'); render();
   },
   closeDlg: closeDialog,
+  payAdd(el) {
+    const rows = [...(S.moneyCache || [])].sort((a, b) => a.display_name.localeCompare(b.display_name)); const kind = el.dataset.kind || 'payment_in';
+    const pick = el.dataset.owner || rows[0]?.owner_id; const r = rows.find(x => x.owner_id === pick);
+    const suggest = k => { const b = rows.find(x => x.owner_id === (document.getElementById('pay-o')?.value || pick)); return b ? Math.max(0, Number(k === 'payout' ? b.winnings_owed : b.balance_due)).toFixed(2) : ''; };
+    dialog(`<form data-form="payment" style="display:flex;flex-direction:column;gap:10px"><div class="h2">Record a payment</div>
+      <div class="field"><label for="pay-o">Owner</label><select class="inp" id="pay-o" name="owner" data-change="paysuggest">${rows.map(b => `<option value="${b.owner_id}" ${b.owner_id === pick ? 'selected' : ''}>${esc(b.display_name)}</option>`).join('')}</select></div>
+      <div class="seg" role="radiogroup"><label style="flex:1;text-align:center"><input type="radio" name="kind" value="payment_in" ${kind === 'payment_in' ? 'checked' : ''} data-change="paysuggest" style="display:none"><span class="segopt">Payment in</span></label>
+        <label style="flex:1;text-align:center"><input type="radio" name="kind" value="payout" ${kind === 'payout' ? 'checked' : ''} data-change="paysuggest" style="display:none"><span class="segopt">Payout</span></label></div>
+      <div class="muted small" id="pay-help">${kind === 'payout' ? 'Money the pool pays to the owner.' : 'Money the owner pays to the pool.'}</div>
+      <div class="grid2"><div class="field"><label for="pay-a">Amount ($)</label><input class="inp" id="pay-a" name="amount" type="number" step="0.01" min="0.01" inputmode="decimal" value="${suggest(kind)}" required></div>
+        <div class="field"><label for="pay-d">Date</label><input class="inp" id="pay-d" name="date" type="date" value="${todayIn(viewTz())}" required></div></div>
+      <div class="field"><label for="pay-n">Note (optional)</label><input class="inp" id="pay-n" name="note" placeholder="e-transfer, cash…"></div>
+      <div class="rowbtns"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-act="closeDlg">Cancel</button></div></form>`);
+  },
+  async payDel(el) { if (!confirm('Delete this ledger entry? The owner\'s balance will change.')) return; await run(() => S.sb.from('payments').delete().eq('id', el.dataset.id), 'Entry deleted.'); render(); },
   mergePh(el) {
     const reals = (S.peopleCache || []).filter(p => !p.is_placeholder); const first = (el.dataset.name || '').split(' ')[0].toLowerCase();
     const guess = reals.find(p => p.display_name.toLowerCase().startsWith(first));
@@ -1047,6 +1124,11 @@ const forms = {
     await run(() => S.sb.rpc('merge_placeholder', { p_placeholder: f.dataset.id, p_real: new FormData(f).get('to') }), 'Merged. Everything moved to the real account.');
     closeDialog(); S.chart = null; render();
   },
+  async payment(f) {
+    const d = new FormData(f);
+    const r = await run(() => S.sb.from('payments').insert({ season_id: S.season.id, owner_id: d.get('owner'), kind: d.get('kind'), amount: +d.get('amount'), paid_on: d.get('date'), note: (d.get('note') || '').trim() || null }), 'Payment recorded.');
+    if (r) closeDialog(); render();
+  },
   async savegrid(f) {
     const ids = new FormData(f).getAll('d').map(Number); const s = S.season;
     if (ids.length !== (s.multipliers || []).length && !confirm(`You ticked ${ids.length} drivers but there are ${s.multipliers.length} multipliers. A sheet can't be built until they match. Save anyway?`)) return;
@@ -1209,6 +1291,11 @@ document.addEventListener('change', e => {
   if (el.dataset.change === 'gridtoggle') { gridToggle(el); return; }
   if (el.dataset.change === 'raceselect') { S.raceSel = +el.value; render(); return; }
   if (el.dataset.change === 'resrace') { S.resRace = +el.value; render(); return; }
+  if (el.dataset.change === 'paysuggest') {
+    const f = el.closest('form'), o = f.querySelector('[name=owner]').value, k = f.querySelector('[name=kind]:checked').value; const b = (S.moneyCache || []).find(x => x.owner_id === o);
+    if (b) f.querySelector('[name=amount]').value = Math.max(0, Number(k === 'payout' ? b.winnings_owed : b.balance_due)).toFixed(2);
+    $('#pay-help').textContent = k === 'payout' ? 'Money the pool pays to the owner.' : 'Money the owner pays to the pool.'; return;
+  }
   if (el.dataset.change === 'aprace') { S.apRace = +el.value; render(); return; }
   if (el.dataset.change === 'sheetrace') { S.sheetRace = +el.value; render(); return; }
   if (el.dataset.change === 'season') { S.pc = null; localStorage.setItem('seasonId', el.value); S.season = S.seasons.find(s => s.id === +el.value); loadRaces().then(render); }

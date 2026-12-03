@@ -146,3 +146,8 @@ details[open]>summary .chev{transform:rotate(180deg)}
 summary::-webkit-details-marker{display:none}
 
 .pr{column-gap:5px;padding:0 8px}
+
+.segopt{display:block;padding:10px 4px;border-radius:11px;font-size:13px;font-weight:600;color:var(--mute);cursor:pointer}
+input:checked+.segopt{background:var(--card);color:var(--text)}
+dialog .seg input:checked+.segopt{background:var(--bg)}
+.pill{white-space:nowrap}
