@@ -1,7 +1,7 @@
-/* F1 Fantasy League - app v0.10.1
+/* F1 Fantasy League - app v0.10.2
    Plain JavaScript, no build step. Talks to Supabase; all scoring lives in the database. */
 'use strict';
-const VERSION = '0.10.1';
+const VERSION = '0.10.2';
 const cfg = window.APP_CONFIG || {};
 const PERMS = [
   ['schedule', 'Schedule & drivers'], ['sheets', 'Selection sheets'], ['results', 'Results'],
@@ -1396,10 +1396,13 @@ const forms = {
   },
   async restore(f) {
     if ((new FormData(f).get('confirm') || '').trim() !== 'RESTORE') { flash('Type RESTORE to confirm.', 'err'); return; }
-    const cur = await run(fetchBackup, null); if (!cur) return;     // safety copy first; stop if it fails
+    const btn = f.querySelector('button[type=submit]'), say = m => { let e = f.querySelector('.rstat'); if (!e) { e = document.createElement('div'); e.className = 'msg rstat'; e.setAttribute('role', 'status'); f.insertBefore(e, f.querySelector('.rowbtns')); } e.textContent = m; };
+    btn.disabled = true; say('Saving a safety copy of today\'s data…');
+    const cur = await run(fetchBackup, null); if (!cur) { btn.disabled = false; say('Could not save the safety copy, so nothing was changed.'); return; }
     saveBlob(`f1-league-BEFORE-restore-${stamp()}.json`, new Blob([JSON.stringify(cur, null, 1)], { type: 'application/json' }));
+    say('Restoring… this can take up to a minute. Please keep this screen open.');
     const r = await run(() => S.sb.rpc('restore_backup', { p: S.restoreData, p_confirm: 'RESTORE' }), null);
-    if (!r) return;
+    if (!r) { btn.disabled = false; say('The restore failed and nothing was changed. The reason is shown at the top of the screen.'); return; }
     S.restoreData = null; closeDialog(); S.season = null; S.races = []; await loadMe(); await loadSeason(true);
     flash('Backup restored.', 'ok'); render();
   },
