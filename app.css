@@ -184,3 +184,35 @@ body:has(.center)::before{display:none}
 /* driver headshots */
 .face{display:inline-block;flex:none;border-radius:50%;overflow:hidden;background:var(--row2);box-shadow:0 0 0 2px var(--tc,#888);position:relative}
 .face img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 12%}
+
+/* v0.11 */
+.pill.flip{border:0;font-family:'JetBrains Mono',monospace;cursor:pointer;min-height:28px;-webkit-tap-highlight-color:transparent}
+.pill.flip:active{transform:scale(.95)}
+.pill.purse.flip{background:transparent}
+.pagersel{min-height:40px;text-align:center;text-align-last:center;font-weight:600}
+.meter{height:6px;border-radius:999px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;background:var(--green);border-radius:999px}
+.list.stand .tr{grid-template-columns:30px minmax(0,1fr) 74px 82px}
+.tr.hdr{background:none!important;min-height:22px;box-shadow:none}
+.tr.hdr .num{font-size:9.5px;letter-spacing:.08em;font-family:'JetBrains Mono',monospace}
+.chip.you{background:var(--you);box-shadow:inset 0 0 0 1px var(--brick)}
+.hscroll{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
+.hscroll .pill{flex:none;scroll-snap-align:start}
+.cal{display:grid;grid-template-columns:30px minmax(0,1fr) auto 22px;column-gap:10px;align-items:center;padding:10px 12px;border-radius:12px;background:var(--row)}
+.cal:nth-child(even){background:var(--row2)}
+.cal .calr{font-family:'JetBrains Mono',monospace;font-weight:700;color:var(--mute);text-align:center}
+.cal .calp{text-align:right}
+.cal .calc{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
+.cal.past{opacity:.62}
+.cal.past .calc{background:var(--green);color:var(--bg)}
+.cal.canc{opacity:.5} .cal.canc .nm{text-decoration:line-through}
+.cal.next{background:var(--you);box-shadow:inset 0 0 0 1.5px var(--brick)}
+.cal.next .calr{color:var(--brick)}
+.pdock{gap:8px}
+.pd-body{display:flex;gap:14px;align-items:center}
+.pd-list{flex:1;display:flex;flex-direction:column;gap:5px;min-width:0}
+.pd-row{display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:13px}
+.pd-row .tb{display:block;width:3px;height:16px;border-radius:2px;flex:none}
+.pd-row .pd-pts{margin-left:auto;font-weight:700}
+.pd-total{text-align:right;flex:none}
+.pd-big{font-family:'JetBrains Mono',monospace;font-size:46px;font-weight:700;line-height:1;color:var(--amber)}
